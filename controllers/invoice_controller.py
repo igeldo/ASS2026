@@ -1,13 +1,14 @@
-"""Invoice controller: builds, parses, and validates ZUGFeRD/Factur-X CII XML.
+"""Rechnungs-Controller: baut, parst und validiert ZUGFeRD/Factur-X-CII-XML.
 
-Covers the full XML side of the pipeline in one place: generating CII XML
-from a structured invoice, embedding it into a visual PDF (Factur-X),
-parsing CII XML/PDF back into a structured invoice, and validating against
-EN16931 business rules and the ZUGFeRD XSD schema set.
+Deckt die gesamte XML-Seite der Pipeline an einem Ort ab: Erzeugung von
+CII-XML aus einer strukturierten Rechnung, Einbettung in ein visuelles PDF
+(Factur-X), Rückparsen von CII-XML/PDF in eine strukturierte Rechnung, und
+Validierung gegen EN16931-Geschäftsregeln sowie das ZUGFeRD-XSD-Schema-Set.
 
-XML fragments are assembled with small, direct functions instead of a
-builder-class hierarchy -- there's no dynamic dispatch or shared builder
-state involved, so plain functions are simpler to follow.
+XML-Fragmente werden mit kleinen, direkten Funktionen statt einer
+Builder-Klassenhierarchie zusammengesetzt -- es gibt keine dynamische
+Dispatch- oder gemeinsame Builder-Zustandslogik, daher sind einfache
+Funktionen leichter nachvollziehbar.
 """
 
 import logging
@@ -38,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 
 # --------------------------------------------------------------------------
-# Shared XML helpers
+# Gemeinsame XML-Hilfsfunktionen
 # --------------------------------------------------------------------------
 
 NS = {
@@ -52,31 +53,37 @@ for _prefix, _uri in NS.items():
 
 
 def qname(prefix: str, tag: str) -> str:
+    """Baut einen vollständig qualifizierten XML-Tag-Namen aus Namespace-Präfix und Tag."""
     return f"{{{NS[prefix]}}}{tag}"
 
 
 def format_decimal(value, digits: int = 2) -> str:
+    """Formatiert einen numerischen Wert mit fester Nachkommastellenzahl (kaufmännisch gerundet)."""
     quant = Decimal("1." + ("0" * digits))
     return str(Decimal(str(value)).quantize(quant, rounding=ROUND_HALF_UP))
 
 
 def add_text(parent, prefix: str, tag: str, text, digits: Optional[int] = None):
+    """Fügt parent ein Kindelement mit Textinhalt hinzu und gibt es zurück."""
     child = SubElement(parent, qname(prefix, tag))
     child.text = format_decimal(text, digits) if digits is not None else str(text)
     return child
 
 
 def pretty_xml(element: Element) -> str:
+    """Serialisiert ein XML-Element als eingerückten, lesbaren String."""
     rough = tostring(element, encoding="utf-8")
     parsed = minidom.parseString(rough)
     return parsed.toprettyxml(indent="  ")
 
 
 def format_yyyymmdd(date_value) -> str:
+    """Formatiert ein Datum im CII-Format YYYYMMDD."""
     return date_value.strftime("%Y%m%d")
 
 
 def code_or_default(value: Optional[str], default: str) -> str:
+    """Gibt value zurück, sofern gesetzt und nicht der Platzhaltertext "string", sonst default."""
     if value is None:
         return default
 
@@ -88,11 +95,12 @@ def code_or_default(value: Optional[str], default: str) -> str:
 
 
 # --------------------------------------------------------------------------
-# CII XML generation
+# CII-XML-Erzeugung
 # --------------------------------------------------------------------------
 
 
 def build_document_context(root) -> None:
+    """Baut den ExchangedDocumentContext mit der EN16931-Leitlinien-Kennung."""
     context = SubElement(root, qname("rsm", "ExchangedDocumentContext"))
     guideline = SubElement(
         context,
@@ -102,6 +110,7 @@ def build_document_context(root) -> None:
 
 
 def build_exchanged_document(root, invoice) -> None:
+    """Baut den ExchangedDocument-Block mit Rechnungsnummer, Typ und Ausstellungsdatum."""
     document = SubElement(root, qname("rsm", "ExchangedDocument"))
     add_text(document, "ram", "ID", invoice.number)
     add_text(document, "ram", "TypeCode", getattr(invoice, "type_code", "380"))
@@ -117,6 +126,7 @@ def build_exchanged_document(root, invoice) -> None:
 
 
 def build_header_delivery(transaction, invoice) -> None:
+    """Baut den ApplicableHeaderTradeDelivery-Block mit dem Lieferdatum, falls vorhanden."""
     header_delivery = SubElement(
         transaction,
         qname("ram", "ApplicableHeaderTradeDelivery"),
@@ -138,6 +148,7 @@ def build_header_delivery(transaction, invoice) -> None:
 
 
 def build_line_item(transaction, line) -> None:
+    """Baut eine einzelne IncludedSupplyChainTradeLineItem-Position samt Preis, Menge und Steuer."""
     line_item = SubElement(
         transaction,
         qname("ram", "IncludedSupplyChainTradeLineItem"),
@@ -182,11 +193,13 @@ def build_line_item(transaction, line) -> None:
 
 
 def build_line_items(transaction, lines) -> None:
+    """Baut alle Rechnungspositionen nacheinander."""
     for line in lines:
         build_line_item(transaction, line)
 
 
 def add_address(parent, address_data) -> None:
+    """Fügt einen PostalTradeAddress-Block hinzu."""
     address = SubElement(parent, qname("ram", "PostalTradeAddress"))
     add_text(address, "ram", "PostcodeCode", address_data.postcode)
     add_text(address, "ram", "LineOne", address_data.line_one)
@@ -195,12 +208,14 @@ def add_address(parent, address_data) -> None:
 
 
 def add_vat_registration(parent, vat_id: str) -> None:
+    """Fügt eine SpecifiedTaxRegistration mit der USt-IdNr. hinzu."""
     tax_registration = SubElement(parent, qname("ram", "SpecifiedTaxRegistration"))
     tax_id = add_text(tax_registration, "ram", "ID", vat_id)
     tax_id.set("schemeID", "VA")
 
 
 def add_trade_party(parent, tag: str, party_data):
+    """Fügt eine Vertragspartei (Verkäufer oder Käufer) mit Name, Adresse und USt-IdNr. hinzu."""
     party = SubElement(parent, qname("ram", tag))
     add_text(party, "ram", "Name", party_data.name)
 
@@ -214,6 +229,7 @@ def add_trade_party(parent, tag: str, party_data):
 
 
 def build_header_agreement(transaction, invoice: GermanInvoice) -> None:
+    """Baut den ApplicableHeaderTradeAgreement-Block mit Verkäufer- und Käuferpartei."""
     header_agreement = SubElement(
         transaction,
         qname("ram", "ApplicableHeaderTradeAgreement"),
@@ -228,6 +244,7 @@ def build_header_agreement(transaction, invoice: GermanInvoice) -> None:
 
 
 def build_payment_means(header_settlement, payment_data) -> None:
+    """Baut den Zahlungsmittel-Block (IBAN/BIC), sofern eine IBAN vorliegt."""
     if not payment_data or not payment_data.iban:
         return
 
@@ -253,6 +270,7 @@ def build_payment_means(header_settlement, payment_data) -> None:
 
 
 def build_payment_terms(header_settlement, payment_terms, invoice) -> None:
+    """Baut den Zahlungsbedingungen-Block samt Fälligkeitsdatum, sofern Bedingungen vorliegen."""
     if not payment_terms:
         return
 
@@ -274,6 +292,7 @@ def build_payment_terms(header_settlement, payment_terms, invoice) -> None:
 
 
 def build_header_taxes(header_settlement, tax_breakdowns) -> None:
+    """Baut je Steuersatz einen ApplicableTradeTax-Block auf Kopfebene."""
     for tax_data in tax_breakdowns:
         header_tax = SubElement(header_settlement, qname("ram", "ApplicableTradeTax"))
         add_text(header_tax, "ram", "CalculatedAmount", tax_data.calculated_amount, digits=2)
@@ -284,6 +303,7 @@ def build_header_taxes(header_settlement, tax_breakdowns) -> None:
 
 
 def build_monetary_summation(header_settlement, totals, currency: str) -> None:
+    """Baut den Summenblock (Netto-, Steuer- und Gesamtbeträge) auf Kopfebene."""
     monetary = SubElement(
         header_settlement,
         qname("ram", "SpecifiedTradeSettlementHeaderMonetarySummation"),
@@ -300,19 +320,18 @@ def build_monetary_summation(header_settlement, totals, currency: str) -> None:
 
 
 class CIIBuilder:
-    """Builds a ZUGFeRD/Factur-X compliant CII XML document from a :class:`GermanInvoice`."""
+    """Baut ein ZUGFeRD/Factur-X-konformes CII-XML-Dokument aus einer GermanInvoice."""
 
     DEFAULT_CURRENCY = "EUR"
 
     def build(self, invoice: GermanInvoice) -> str:
-        """
-        Build the pretty-printed CII XML string for the given invoice.
+        """Baut den formatierten CII-XML-String für die gegebene Rechnung.
 
         Args:
-            invoice: The structured invoice to serialize.
+            invoice: Die zu serialisierende strukturierte Rechnung.
 
         Returns:
-            The CII XML document as a formatted string.
+            Das CII-XML-Dokument als formatierter String.
         """
         root = Element(qname("rsm", "CrossIndustryInvoice"))
 
@@ -343,14 +362,14 @@ class CIIBuilder:
 
 
 # --------------------------------------------------------------------------
-# CII XML / PDF parsing
+# CII-XML-/PDF-Parsing
 # --------------------------------------------------------------------------
 
 PDF_SIGNATURE = b"%PDF"
 
 
 def _looks_like_pdf(contents: bytes, filename: Optional[str]) -> bool:
-    """Heuristically determine whether the uploaded bytes are a PDF."""
+    """Bestimmt heuristisch, ob die hochgeladenen Bytes ein PDF sind."""
     return (
         bool(filename and filename.lower().endswith(".pdf"))
         or contents.lstrip().startswith(PDF_SIGNATURE)
@@ -358,7 +377,7 @@ def _looks_like_pdf(contents: bytes, filename: Optional[str]) -> bool:
 
 
 def _text(node: Any, xpath: str) -> Optional[str]:
-    """Return the stripped text content at ``xpath`` relative to ``node``, or ``None``."""
+    """Gibt den getrimmten Textinhalt an xpath relativ zu node zurück, oder None."""
     result = node.xpath(xpath, namespaces=NS)
     if not result:
         return None
@@ -368,7 +387,7 @@ def _text(node: Any, xpath: str) -> Optional[str]:
 
 
 def _required_text(node: Any, xpath: str, field_name: str) -> str:
-    """Like :func:`_text`, but raises :class:`ValueError` if the field is missing."""
+    """Wie _text, löst aber ValueError aus, falls das Feld fehlt."""
     value = _text(node, xpath)
     if value is None:
         raise ValueError(f"Missing required XML field: {field_name}")
@@ -376,18 +395,18 @@ def _required_text(node: Any, xpath: str, field_name: str) -> str:
 
 
 def _decimal(node: Any, xpath: str, field_name: str) -> Decimal:
-    """Read a required field at ``xpath`` and parse it as a :class:`Decimal`."""
+    """Liest ein Pflichtfeld an xpath und parst es als Decimal."""
     return Decimal(_required_text(node, xpath, field_name))
 
 
 def _date_from_cii(node: Any, xpath: str, field_name: str):
-    """Read a required CII date field (``YYYYMMDD``) and parse it as a date."""
+    """Liest ein CII-Pflicht-Datumsfeld (YYYYMMDD) und parst es als Datum."""
     value = _required_text(node, xpath, field_name)
     return datetime.strptime(value, "%Y%m%d").date()
 
 
 def _optional_date_from_cii(node: Any, xpath: str):
-    """Read an optional CII date field (``YYYYMMDD``), or ``None`` if absent."""
+    """Liest ein optionales CII-Datumsfeld (YYYYMMDD), oder None, falls nicht vorhanden."""
     value = _text(node, xpath)
     if value is None:
         return None
@@ -395,7 +414,7 @@ def _optional_date_from_cii(node: Any, xpath: str):
 
 
 def _parse_address(party_node: Any) -> Optional[Address]:
-    """Parse a party's ``PostalTradeAddress`` node, if present."""
+    """Parst den PostalTradeAddress-Knoten einer Partei, falls vorhanden."""
     address_node = party_node.find("ram:PostalTradeAddress", namespaces=NS)
     if address_node is None:
         return None
@@ -409,7 +428,7 @@ def _parse_address(party_node: Any) -> Optional[Address]:
 
 
 def _parse_party(root: Any, xpath: str, field_name: str) -> Party:
-    """Parse a trade party (seller/buyer) node at ``xpath``."""
+    """Parst einen Vertragsparteien-Knoten (Verkäufer/Käufer) an xpath."""
     party_node = root.find(xpath, namespaces=NS)
     if party_node is None:
         raise ValueError(f"Missing required XML field: {field_name}")
@@ -422,7 +441,7 @@ def _parse_party(root: Any, xpath: str, field_name: str) -> Party:
 
 
 def _parse_payment(root: Any) -> Optional[Payment]:
-    """Parse payment means (IBAN/BIC), if present."""
+    """Parst die Zahlungsmittel (IBAN/BIC), falls vorhanden."""
     payment_node = root.find(
         ".//ram:ApplicableHeaderTradeSettlement/"
         "ram:SpecifiedTradeSettlementPaymentMeans",
@@ -441,7 +460,7 @@ def _parse_payment(root: Any) -> Optional[Payment]:
 
 
 def _parse_payment_terms(root: Any) -> Optional[PaymentTerms]:
-    """Parse payment terms description, if present."""
+    """Parst die Beschreibung der Zahlungsbedingungen, falls vorhanden."""
     terms_node = root.find(
         ".//ram:ApplicableHeaderTradeSettlement/ram:SpecifiedTradePaymentTerms",
         namespaces=NS,
@@ -457,7 +476,7 @@ def _parse_payment_terms(root: Any) -> Optional[PaymentTerms]:
 
 
 def _parse_lines(root: Any) -> List[InvoiceLine]:
-    """Parse all invoice line items."""
+    """Parst alle Rechnungspositionen."""
     lines = []
 
     for line_node in root.findall(
@@ -510,7 +529,7 @@ def _parse_lines(root: Any) -> List[InvoiceLine]:
 
 
 def _parse_tax_breakdowns(root: Any) -> List[TaxBreakdown]:
-    """Parse all tax breakdown entries."""
+    """Parst alle Umsatzsteuer-Aufschlüsselungseinträge."""
     tax_breakdowns = []
 
     for tax_node in root.findall(
@@ -534,7 +553,7 @@ def _parse_tax_breakdowns(root: Any) -> List[TaxBreakdown]:
 
 
 def _parse_totals(root: Any) -> Totals:
-    """Parse the header monetary summation (totals) node."""
+    """Parst den Summenblock (SpecifiedTradeSettlementHeaderMonetarySummation)."""
     monetary_xpath = ".//ram:SpecifiedTradeSettlementHeaderMonetarySummation"
     return Totals(
         tax_exclusive_amount=_decimal(
@@ -557,19 +576,17 @@ def _parse_totals(root: Any) -> Totals:
 
 
 class CIIXmlParser:
-    """
-    Parses ZUGFeRD/Factur-X CII XML -- either as a raw ``.xml`` file or
-    extracted from an embedded attachment in a ZUGFeRD/Factur-X PDF -- back
-    into a structured :class:`GermanInvoice`.
+    """Parst ZUGFeRD/Factur-X-CII-XML -- entweder als rohe .xml-Datei oder
+    extrahiert aus einem eingebetteten Anhang in einem ZUGFeRD/Factur-X-PDF --
+    zurück in eine strukturierte GermanInvoice.
     """
 
     def extract_from_file(self, contents: bytes, filename: Optional[str] = None) -> str:
-        """
-        Extract the raw CII XML string from an uploaded file.
+        """Extrahiert den rohen CII-XML-String aus einer hochgeladenen Datei.
 
         Raises:
-            ValueError: If the file is a non-UTF-8 XML file, or a PDF with
-                no usable embedded CII XML attachment.
+            ValueError: Falls die Datei eine Nicht-UTF-8-XML-Datei ist,
+                oder ein PDF ohne verwertbaren eingebetteten CII-XML-Anhang.
         """
         if _looks_like_pdf(contents, filename):
             return self.extract_from_pdf(contents)
@@ -580,12 +597,11 @@ class CIIXmlParser:
             raise ValueError("Uploaded file is not valid UTF-8 XML") from exc
 
     def extract_from_pdf(self, contents: bytes) -> str:
-        """
-        Extract the embedded CII XML attachment from a ZUGFeRD/Factur-X PDF.
+        """Extrahiert den eingebetteten CII-XML-Anhang aus einem ZUGFeRD/Factur-X-PDF.
 
         Raises:
-            ValueError: If the PDF is invalid, or contains no XML attachment
-                that looks like a CII document.
+            ValueError: Falls das PDF ungültig ist, oder keinen
+                XML-Anhang enthält, der wie ein CII-Dokument aussieht.
         """
         try:
             doc = fitz.open(stream=contents, filetype="pdf")
@@ -621,11 +637,10 @@ class CIIXmlParser:
         )
 
     def parse(self, xml_string: str) -> GermanInvoice:
-        """
-        Parse a CII XML string into a structured :class:`GermanInvoice`.
+        """Parst einen CII-XML-String in eine strukturierte GermanInvoice.
 
         Raises:
-            ValueError: If the XML is malformed or missing required fields.
+            ValueError: Falls das XML fehlerhaft ist oder Pflichtfelder fehlen.
         """
         try:
             root = etree.fromstring(xml_string.encode("utf-8"))
@@ -675,33 +690,31 @@ class CIIXmlParser:
 
 
 # --------------------------------------------------------------------------
-# Factur-X (visual PDF + CII XML) embedding
+# Factur-X-Einbettung (visuelles PDF + CII-XML)
 # --------------------------------------------------------------------------
 
 
 class FacturXError(Exception):
-    """Raised when a visual PDF and CII XML could not be merged into a Factur-X PDF."""
+    """Wird ausgelöst, wenn ein visuelles PDF und CII-XML nicht zu einem Factur-X-PDF zusammengeführt werden konnten."""
 
 
 class FacturXPdfBuilder:
-    """
-    Merges a human-readable "visual" PDF with machine-readable CII XML into
-    a single ZUGFeRD/Factur-X compliant PDF/A-3 document.
+    """Führt ein menschenlesbares "visuelles" PDF mit maschinenlesbarem
+    CII-XML zu einem einzigen ZUGFeRD/Factur-X-konformen PDF/A-3-Dokument zusammen.
 
-    Delegates the actual PDF/A-3 metadata and embedding work to the
-    third-party `factur-x` library, which already implements the
-    ZUGFeRD/Factur-X conformance rules (XMP metadata, AFRelationship,
-    XSD/schematron validation).
+    Delegiert die eigentliche PDF/A-3-Metadaten- und Einbettungsarbeit an
+    die Drittanbieter-Bibliothek `factur-x`, die die
+    ZUGFeRD/Factur-X-Konformitätsregeln (XMP-Metadaten, AFRelationship,
+    XSD/Schematron-Validierung) bereits implementiert.
     """
 
     def build(self, pdf_bytes: bytes, xml: str) -> bytes:
-        """
-        Embed CII XML into a visual PDF as a Factur-X document.
+        """Bettet CII-XML als Factur-X-Dokument in ein visuelles PDF ein.
 
         Raises:
-            FacturXError: If the input is not a valid PDF, or the XML fails
-                Factur-X XSD/schematron validation, or embedding otherwise
-                fails.
+            FacturXError: Falls die Eingabe kein gültiges PDF ist, das XML
+                die Factur-X-XSD/Schematron-Validierung nicht besteht,
+                oder die Einbettung anderweitig fehlschlägt.
         """
         if not pdf_bytes.lstrip().startswith(PDF_SIGNATURE):
             raise FacturXError(
@@ -725,25 +738,27 @@ class FacturXPdfBuilder:
 
 
 # --------------------------------------------------------------------------
-# EN16931 business-rule validation
+# EN16931-Geschäftsregel-Validierung
 # --------------------------------------------------------------------------
 
 
 class EN16931Validator:
-    """
-    Validates a :class:`GermanInvoice` against a core subset of EN16931
-    business rules (totals consistency, tax breakdown consistency).
+    """Validiert eine GermanInvoice gegen eine Kernteilmenge der
+    EN16931-Geschäftsregeln (Konsistenz der Summen, Konsistenz der
+    Steueraufschlüsselung).
 
-    This is a lightweight arithmetic cross-check, not a full implementation
-    of the EN16931 rule set (e.g. BR-CO-* rules). It is intended to catch
-    obvious inconsistencies before CII XML generation and XSD validation.
+    Dies ist ein leichtgewichtiger arithmetischer Abgleich, keine
+    vollständige Implementierung des EN16931-Regelwerks (z. B.
+    BR-CO-*-Regeln). Er soll offensichtliche Inkonsistenzen vor der
+    CII-XML-Erzeugung und XSD-Validierung abfangen.
     """
 
     def validate(self, invoice: GermanInvoice) -> Dict[str, Any]:
-        """
+        """Prüft die Rechnung gegen die EN16931-Kernregeln.
+
         Returns:
-            A dictionary with ``valid`` (bool) and ``errors`` (list of
-            human-readable rule violation messages).
+            Ein Dictionary mit valid (bool) und errors (Liste
+            menschenlesbarer Regelverletzungs-Meldungen).
         """
         errors: List[str] = []
 
@@ -776,7 +791,7 @@ class EN16931Validator:
 
 
 # --------------------------------------------------------------------------
-# ZUGFeRD XSD validation
+# ZUGFeRD-XSD-Validierung
 # --------------------------------------------------------------------------
 
 SCHEMA_DIR = Path(__file__).resolve().parents[1] / "schemas"
@@ -785,19 +800,18 @@ XSD_NAMESPACE = "{http://www.w3.org/2001/XMLSchema}"
 
 
 class CIIXsdValidator:
-    """
-    Validates CII XML strings against the ZUGFeRD/Factur-X CII XSD schema
-    set bundled under ``schemas/``.
+    """Validiert CII-XML-Strings gegen das unter schemas/ mitgelieferte
+    ZUGFeRD/Factur-X-CII-XSD-Schema-Set.
 
     Attributes:
-        xsd_path: Path to the root CII XSD file.
+        xsd_path: Pfad zur XSD-Wurzeldatei des CII-Schemas.
     """
 
     def __init__(self, xsd_path: Path = XSD_PATH) -> None:
         self.xsd_path = xsd_path
 
     def _missing_imports(self, xsd_path: Path, seen: Optional[Set[Path]] = None) -> List[str]:
-        """Recursively find any ``xsd:import`` schemaLocation files that are missing on disk."""
+        """Findet rekursiv alle xsd:import-schemaLocation-Dateien, die auf der Festplatte fehlen."""
         seen = seen or set()
         xsd_path = xsd_path.resolve()
 
@@ -827,20 +841,20 @@ class CIIXsdValidator:
 
     @staticmethod
     def _format_error_log(error_log: Any) -> List[str]:
-        """Format an lxml schema error log into human-readable strings."""
+        """Formatiert ein lxml-Schema-Fehlerprotokoll in menschenlesbare Strings."""
         return [
             f"line {error.line}, column {error.column}: {error.message}"
             for error in error_log
         ]
 
     def validate(self, xml_string: str) -> Dict[str, Any]:
-        """
-        Validate a CII XML string against the bundled XSD schema.
+        """Validiert einen CII-XML-String gegen das mitgelieferte XSD-Schema.
 
         Returns:
-            A dictionary with ``valid`` (bool) and ``errors`` (list of
-            human-readable error strings). Never raises for malformed
-            input -- validation failures are reported in the result instead.
+            Ein Dictionary mit valid (bool) und errors (Liste
+            menschenlesbarer Fehlerstrings). Löst bei fehlerhafter Eingabe
+            nie eine Ausnahme aus -- Validierungsfehler werden stattdessen
+            im Ergebnis gemeldet.
         """
         try:
             xml_doc = etree.fromstring(xml_string.encode("utf-8"))
@@ -860,8 +874,8 @@ class CIIXsdValidator:
             }
 
         try:
-            # Parse from the path string so lxml keeps the schema directory as the
-            # base URL for resolving relative xsd:import schemaLocation values.
+            # Aus dem Pfad-String parsen, damit lxml das Schema-Verzeichnis als
+            # Basis-URL für relative xsd:import-schemaLocation-Werte beibehält.
             xsd_doc = etree.parse(str(self.xsd_path))
             schema = etree.XMLSchema(xsd_doc)
         except (OSError, etree.XMLSchemaParseError, etree.XMLSyntaxError) as exc:

@@ -1,18 +1,42 @@
-"""Normalizes raw AI-extracted invoice fields into clean, typed values."""
+"""Normalisiert rohe, KI-extrahierte Rechnungsfelder zu sauberen, typisierten Werten."""
 
 import logging
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from controllers.ai_controller import BaseInvoiceAIProcessor, OCRFieldExtractor, get_default_ai_processor
-from utils import normalize_date
 
 logger = logging.getLogger(__name__)
+
+_DATE_FORMATS = ["%d.%m.%Y", "%d.%m.%y"]
+
+
+def _normalize_date(date_str: Optional[str]) -> Optional[str]:
+    """Wandelt ein deutsches Datumsformat (z. B. "06.05.2026") in ISO 8601 um.
+
+    Args:
+        date_str: Rohes Datum, wie es vom KI-Modell geliefert wird.
+
+    Returns:
+        Das Datum im Format "YYYY-MM-DD", oder None bei leerem/unbekanntem Format.
+    """
+    if not date_str:
+        return None
+
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(date_str, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+
+    logger.warning("Could not normalize date string: %r", date_str)
+    return None
 
 _default_processor = get_default_ai_processor()
 _field_extractor = OCRFieldExtractor()
 
-# Common country names (as they appear on invoices) mapped to their
-# ISO 3166-1 alpha-2 code, required by the CII XSD schema's CountryID field.
+# Gängige Ländernamen (wie sie auf Rechnungen vorkommen), abgebildet auf ihren
+# ISO-3166-1-Alpha-2-Code, wie ihn das CountryID-Feld des CII-XSD-Schemas verlangt.
 _COUNTRY_NAME_TO_ISO = {
     "deutschland": "DE",
     "germany": "DE",
@@ -37,17 +61,17 @@ _COUNTRY_NAME_TO_ISO = {
 
 
 def normalize_country(value: Optional[str]) -> Optional[str]:
-    """
-    Normalize a country name/code to an ISO 3166-1 alpha-2 code.
+    """Normalisiert einen Ländernamen/-code zu einem ISO-3166-1-Alpha-2-Code.
 
     Args:
-        value: Raw country value from the AI model, e.g. "Deutschland",
-            "Germany", or already an ISO code like "DE".
+        value: Roher Länderwert vom KI-Modell, z. B. "Deutschland",
+            "Germany" oder bereits ein ISO-Code wie "DE".
 
     Returns:
-        The two-letter ISO code, or ``None`` if ``value`` is empty or not
-        a recognized country name/code (callers should fall back to a
-        sensible default rather than pass an unrecognized value into XML).
+        Der zweistellige ISO-Code, oder None, falls value leer ist oder
+        kein bekannter Ländername/-code (Aufrufer sollten dann auf einen
+        sinnvollen Standardwert zurückfallen, statt einen unbekannten Wert
+        ins XML zu schreiben).
     """
     if not value:
         return None
@@ -63,17 +87,15 @@ def normalize_country(value: Optional[str]) -> Optional[str]:
 
 
 def to_float(value: Any) -> Optional[float]:
-    """
-    Convert a German-formatted currency string (e.g. "1.350,00 €") to a float.
+    """Wandelt einen deutsch formatierten Währungsstring (z. B. "1.350,00 €") in einen Float um.
 
     Args:
-        value: Raw value as returned by the AI model. May be ``None``,
-            a number, or a string containing currency symbols/German
-            thousands separators.
+        value: Roher Wert vom KI-Modell. Kann None, eine Zahl oder ein
+            String mit Währungssymbolen/deutschen Tausendertrennzeichen sein.
 
     Returns:
-        The parsed float, or ``None`` if ``value`` is ``None`` or cannot
-        be parsed.
+        Der geparste Float, oder None, falls value None ist oder nicht
+        geparst werden kann.
     """
     if value is None:
         return None
@@ -93,16 +115,15 @@ def to_float(value: Any) -> Optional[float]:
 
 
 def fix_vat(data: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Recompute VAT amount and rate from net/gross totals when both are present.
+    """Berechnet Umsatzsteuerbetrag und -satz neu aus Netto-/Bruttosumme, falls beide vorhanden sind.
 
     Args:
-        data: Invoice field dictionary, expected to contain ``net_total``
-            and ``gross_total`` as floats (or ``None``).
+        data: Rechnungsfeld-Dictionary, erwartet net_total und gross_total
+            als Floats (oder None).
 
     Returns:
-        The same dictionary with ``vat_amount`` and ``vat_rate`` updated
-        in place when a valid net/gross pair is available.
+        Dasselbe Dictionary, dessen vat_amount und vat_rate aktualisiert
+        wurden, sofern ein gültiges Netto-/Brutto-Paar vorliegt.
     """
     net = data.get("net_total")
     gross = data.get("gross_total")
@@ -120,7 +141,7 @@ def fix_vat(data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def clean_iban(value: Optional[str]) -> Optional[str]:
-    """Strip whitespace from an IBAN string, or return ``None`` if empty."""
+    """Entfernt Leerzeichen aus einer IBAN, oder gibt None bei leerem Wert zurück."""
     if not value:
         return None
 
@@ -128,29 +149,29 @@ def clean_iban(value: Optional[str]) -> Optional[str]:
 
 
 def clean_vat_id(value: Optional[str]) -> Optional[str]:
-    """Strip whitespace from a VAT ID string, or return ``None`` if empty."""
+    """Entfernt Leerzeichen aus einer USt-IdNr., oder gibt None bei leerem Wert zurück."""
     if not value:
         return None
 
     return str(value).replace(" ", "").strip()
 
 
-# BIC/SWIFT codes and VAT IDs are formatted the same way (strip whitespace).
+# BIC/SWIFT-Codes und USt-IdNrn. werden gleich formatiert (Leerzeichen entfernen).
 clean_bic = clean_vat_id
 
 
 def normalize_line_items(items: Any) -> List[Dict[str, Any]]:
-    """
-    Normalize a raw ``line_items`` array from the AI model.
+    """Normalisiert ein rohes line_items-Array vom KI-Modell.
 
     Args:
-        items: Raw value of the ``line_items`` field. Expected to be a list
-            of dicts with ``name``, ``quantity``, ``unit_price``, and
-            ``line_total``, but tolerates ``None``/malformed input.
+        items: Roher Wert des Felds line_items. Erwartet wird eine Liste
+            von Dicts mit name, quantity, unit_price und line_total,
+            toleriert aber None/fehlerhafte Eingaben.
 
     Returns:
-        A list of normalized line item dicts (numeric fields as floats).
-        Items missing a ``name`` or all numeric fields are dropped.
+        Eine Liste normalisierter Positions-Dicts (numerische Felder als
+        Floats). Positionen ohne name oder ohne jegliches numerisches Feld
+        werden verworfen.
     """
     if not isinstance(items, list):
         return []
@@ -183,29 +204,29 @@ def parse_invoice(
     text: str,
     processor: Optional[BaseInvoiceAIProcessor] = None,
 ) -> Dict[str, Any]:
-    """
-    Extract and normalize invoice fields from raw OCR text.
+    """Extrahiert und normalisiert Rechnungsfelder aus rohem OCR-Text.
 
-    Deterministic, regex-based pre-extraction (IBAN, BIC, dates, VAT ID
-    candidates -- see :class:`controllers.ai_controller.OCRFieldExtractor`)
-    runs first, since these strict-format fields are more reliably read via
-    pattern matching than by an LLM. The AI extraction step then verifies
-    and completes this draft (party names, addresses, amounts, line items).
-    After the AI responds, the pre-extracted IBAN/BIC/dates are restored
-    verbatim whenever the regex scan found them, so the AI can never
-    introduce a typo/transposition in these fields.
+    Zuerst läuft eine deterministische, regex-basierte Vorab-Extraktion
+    (IBAN, BIC, Datumsangaben, USt-IdNr.-Kandidaten -- siehe
+    controllers.ai_controller.OCRFieldExtractor), da diese strikt
+    formatierten Felder per Mustererkennung zuverlässiger gelesen werden
+    als von einem LLM. Die KI-Extraktion prüft und vervollständigt danach
+    diesen Entwurf (Parteinamen, Adressen, Beträge, Rechnungspositionen).
+    Nach der KI-Antwort werden die vorab extrahierten IBAN/BIC/Datumswerte
+    unverändert wiederhergestellt, sofern der Regex-Scan sie gefunden hat,
+    damit die KI dort keinen Tippfehler/Zahlendreher einführen kann.
 
     Args:
-        text: Raw OCR/plain text extracted from the invoice document.
-        processor: Optional AI processor instance to use (Ollama- or
-            Gemini-backed). Defaults to a module-level shared instance.
+        text: Roher OCR-/Klartext, extrahiert aus dem Rechnungsdokument.
+        processor: Optionale KI-Prozessor-Instanz (Ollama- oder
+            Gemini-basiert). Standardmäßig eine gemeinsame Modul-Instanz.
 
     Returns:
-        A dictionary of normalized invoice fields.
+        Ein Dictionary mit normalisierten Rechnungsfeldern.
 
     Raises:
-        AIConnectionError: If the Ollama endpoint could not be reached.
-        AIResponseError: If Ollama returned an invalid/unparsable payload.
+        AIConnectionError: Falls der Ollama-Endpunkt nicht erreichbar war.
+        AIResponseError: Falls Ollama eine ungültige/unparsbare Antwort lieferte.
     """
     ai_processor = processor or _default_processor
     draft = _field_extractor.extract(text)
@@ -217,8 +238,8 @@ def parse_invoice(
 
     ai_data = fix_vat(ai_data)
 
-    ai_data["invoice_date"] = normalize_date(ai_data.get("invoice_date"))
-    ai_data["due_date"] = normalize_date(ai_data.get("due_date"))
+    ai_data["invoice_date"] = _normalize_date(ai_data.get("invoice_date"))
+    ai_data["due_date"] = _normalize_date(ai_data.get("due_date"))
 
     ai_data["iban"] = clean_iban(ai_data.get("iban"))
     ai_data["bic"] = clean_bic(ai_data.get("bic"))
@@ -232,8 +253,8 @@ def parse_invoice(
 
     ai_data["currency"] = "EUR"
 
-    # Regex-extracted values are guaranteed to match the source text
-    # verbatim, so they take precedence over whatever the AI returned.
+    # Per Regex extrahierte Werte stimmen garantiert exakt mit dem
+    # Quelltext überein, sie haben daher Vorrang vor der KI-Antwort.
     for field in ("iban", "bic", "invoice_date", "due_date"):
         if draft.get(field):
             ai_data[field] = draft[field]

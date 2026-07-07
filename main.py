@@ -1,8 +1,9 @@
-"""FastAPI application entrypoint for the German Invoice OCR API.
+"""FastAPI-Anwendungseinstiegspunkt der German Invoice OCR API.
 
-Sets up the central logging configuration used by all services, wires up
-the HTTP routes for OCR/AI invoice extraction and ZUGFeRD/Factur-X CII
-generation & validation, and serves a small local HTML/JS upload UI.
+Richtet die zentrale Logging-Konfiguration ein, die von allen Diensten
+genutzt wird, verdrahtet die HTTP-Routen für OCR/KI-Rechnungsextraktion
+sowie ZUGFeRD/Factur-X-CII-Erzeugung & -Validierung, und stellt eine
+kleine lokale HTML/JS-Upload-Oberfläche bereit.
 """
 
 import logging
@@ -26,7 +27,7 @@ from controllers.invoice_controller import (
 from controllers.invoice_mapper import InvoiceMapper, InvoiceMappingError
 from controllers.invoice_parser import parse_invoice
 from controllers.visual_invoice_renderer import UnknownTemplateError, VisualInvoiceRenderer
-from views.upload_page import UPLOAD_PAGE_HTML
+from views.DocumentUploadView import UPLOAD_PAGE_HTML
 
 logging.basicConfig(
     level=logging.INFO,
@@ -52,19 +53,16 @@ def api_response(
     meta: Optional[Dict[str, Any]] = None,
     success: bool = True,
 ) -> Dict[str, Any]:
-    """
-    Build the API's standard JSON response envelope.
+    """Baut den standardisierten JSON-Antwort-Umschlag der API.
 
     Args:
-        data: Payload to return on success.
-        errors: List of error entries (strings or dicts). Defaults to an
-            empty list.
-        meta: Additional metadata (e.g. filename, version).
-        success: Whether the request succeeded.
+        data: Payload, das bei Erfolg zurückgegeben wird.
+        errors: Liste von Fehlereinträgen (Strings oder Dicts). Standardmäßig eine leere Liste.
+        meta: Zusätzliche Metadaten (z. B. Dateiname, Version).
+        success: Ob die Anfrage erfolgreich war.
 
     Returns:
-        A dictionary with the keys ``success``, ``data``, ``errors`` and
-        ``meta``.
+        Ein Dictionary mit den Schlüsseln success, data, errors und meta.
     """
     return {
         "success": success,
@@ -75,15 +73,14 @@ def api_response(
 
 
 def error_response(errors: Union[str, List[Any]], status_code: int = 400) -> JSONResponse:
-    """
-    Build a JSON error response using the standard envelope.
+    """Baut eine JSON-Fehlerantwort im Standard-Umschlag.
 
     Args:
-        errors: A single error message or a list of error entries.
-        status_code: HTTP status code to return.
+        errors: Eine einzelne Fehlermeldung oder eine Liste von Fehlereinträgen.
+        status_code: Zurückzugebender HTTP-Statuscode.
 
     Returns:
-        A :class:`JSONResponse` with ``success: false`` and the given errors.
+        Eine JSONResponse mit success: false und den gegebenen Fehlern.
     """
     if isinstance(errors, str):
         errors = [errors]
@@ -96,7 +93,7 @@ def error_response(errors: Union[str, List[Any]], status_code: int = 400) -> JSO
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
-    """Convert raised :class:`HTTPException` instances into the standard error envelope."""
+    """Wandelt ausgelöste HTTPException-Instanzen in den Standard-Fehlerumschlag um."""
     logger.warning("HTTPException on %s: %s", request.url.path, exc.detail)
     return error_response(exc.detail, exc.status_code)
 
@@ -105,7 +102,7 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
 async def validation_exception_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
-    """Convert FastAPI/Pydantic request validation errors into the standard error envelope."""
+    """Wandelt FastAPI/Pydantic-Validierungsfehler in den Standard-Fehlerumschlag um."""
     errors = [
         {
             "field": ".".join(str(part) for part in error["loc"]),
@@ -120,14 +117,14 @@ async def validation_exception_handler(
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    """Catch-all handler for unexpected exceptions; logs the full traceback."""
+    """Fängt unerwartete Ausnahmen ab und protokolliert den vollständigen Traceback."""
     logger.exception("Unhandled exception on %s", request.url.path)
     return error_response("Internal server error", 500)
 
 
 @app.get("/")
 def home() -> Dict[str, Any]:
-    """Return a basic liveness/info payload for the API."""
+    """Gibt ein einfaches Liveness-/Info-Payload für die API zurück."""
     return api_response(
         data={"message": "German Invoice OCR API is running"},
         meta={"version": "v1"},
@@ -136,36 +133,36 @@ def home() -> Dict[str, Any]:
 
 @app.get("/health")
 def health() -> Dict[str, Any]:
-    """Return a simple health-check payload."""
+    """Gibt ein einfaches Health-Check-Payload zurück."""
     return api_response(data={"status": "ok"})
 
 
 @app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
 def ui() -> HTMLResponse:
-    """Serve the local drag-and-drop HTML/JS interface for manual testing."""
+    """Liefert die lokale Drag-and-Drop-HTML/JS-Oberfläche für manuelle Tests aus."""
     return HTMLResponse(content=UPLOAD_PAGE_HTML)
 
 
 @app.post("/api/v1/invoices/extract")
 async def extract_invoice(file: UploadFile = File(...)) -> Dict[str, Any]:
-    """
-    Extract structured invoice data from an uploaded PDF or image file.
+    """Extrahiert strukturierte Rechnungsdaten aus einer hochgeladenen PDF- oder Bilddatei.
 
-    The file is OCR'd (PyMuPDF for text-based PDFs, Tesseract otherwise),
-    then the resulting text is sent to a local Ollama model for structured
-    field extraction.
+    Die Datei wird per OCR verarbeitet (PyMuPDF für textbasierte PDFs,
+    sonst Tesseract), anschließend wird der resultierende Text zur
+    strukturierten Feldextraktion an ein lokales Ollama-Modell gesendet.
 
     Args:
-        file: Uploaded invoice file (PDF, JPG, or PNG).
+        file: Hochgeladene Rechnungsdatei (PDF, JPG oder PNG).
 
     Returns:
-        The standard response envelope containing the extracted invoice
-        fields and the raw OCR text.
+        Der Standard-Antwort-Umschlag mit den extrahierten
+        Rechnungsfeldern und dem rohen OCR-Text.
 
     Raises:
-        HTTPException: 400 if the file could not be OCR'd, 503 if the local
-            AI service (Ollama) is unreachable, 502 if the AI service
-            returned an unusable response.
+        HTTPException: 400, falls die Datei nicht per OCR verarbeitet
+            werden konnte; 503, falls der lokale KI-Dienst (Ollama) nicht
+            erreichbar ist; 502, falls der KI-Dienst eine unverwertbare
+            Antwort lieferte.
     """
     contents = await file.read()
 
@@ -213,21 +210,21 @@ def generate_zugferd_cii(
         description="Run EN16931 business validation and XSD validation before returning XML.",
     ),
 ) -> Response:
-    """
-    Generate ZUGFeRD/Factur-X CII XML from a structured invoice.
+    """Erzeugt ZUGFeRD/Factur-X-CII-XML aus einer strukturierten Rechnung.
 
     Args:
-        invoice: The structured invoice payload.
-        validate: If ``True`` (default), reject invoices that fail EN16931
-            business rules or ZUGFeRD XSD validation instead of returning XML.
+        invoice: Die strukturierte Rechnung.
+        validate: Falls True (Standard), werden Rechnungen abgelehnt, die
+            die EN16931-Geschäftsregeln oder die ZUGFeRD-XSD-Validierung
+            nicht bestehen, statt XML zurückzugeben.
 
     Returns:
-        An XML response with ``X-EN16931-Valid`` and ``X-ZUGFeRD-XSD-Valid``
-        headers indicating validation status.
+        Eine XML-Antwort mit den Headern X-EN16931-Valid und
+        X-ZUGFeRD-XSD-Valid, die den Validierungsstatus anzeigen.
 
     Raises:
-        HTTPException: 422 if ``validate`` is ``True`` and either the
-            EN16931 business validation or the XSD validation fails.
+        HTTPException: 422, falls validate True ist und entweder die
+            EN16931-Geschäftsvalidierung oder die XSD-Validierung fehlschlägt.
     """
     business_result = en16931_validator.validate(invoice)
     if validate and not business_result["valid"]:
@@ -280,32 +277,34 @@ async def generate_zugferd_pdf(
         description="Run EN16931 business validation and XSD validation before embedding.",
     ),
 ) -> Response:
-    """
-    Generate a ZUGFeRD/Factur-X PDF by embedding CII XML into a visual PDF.
+    """Erzeugt ein ZUGFeRD/Factur-X-PDF durch Einbetten von CII-XML in ein visuelles PDF.
 
-    The visual PDF comes from exactly one of two sources: an uploaded
-    ``file``, or a built-in ``template_id`` (1-3) rendered on the fly using
-    the invoice's own data (so the visual page actually shows the real
-    seller/buyer/amounts, not placeholder text).
+    Das visuelle PDF stammt aus genau einer von zwei Quellen: einer
+    hochgeladenen file, oder einer eingebauten template_id (1-3), die
+    dynamisch mit den Daten der Rechnung selbst gerendert wird (sodass die
+    visuelle Seite die echten Verkäufer-/Käufer-/Betragsdaten zeigt, nicht
+    Platzhaltertext).
 
     Args:
-        invoice_json: The structured invoice payload, as a JSON string
-            (multipart form fields can't carry nested JSON directly).
-        file: The visual/human-readable PDF (e.g. the originally uploaded
-            invoice scan) that the CII XML will be embedded into.
-        template_id: Built-in template number (1-3) to render dynamically
-            instead of uploading a PDF. Ignored if ``file`` is given.
-        validate: If ``True`` (default), reject invoices that fail EN16931
-            business rules or ZUGFeRD XSD validation before embedding.
+        invoice_json: Die strukturierte Rechnung als JSON-String
+            (Multipart-Formularfelder können kein verschachteltes JSON direkt tragen).
+        file: Das visuelle/menschenlesbare PDF (z. B. der ursprünglich
+            hochgeladene Rechnungsscan), in das das CII-XML eingebettet wird.
+        template_id: Nummer der eingebauten Vorlage (1-3), die dynamisch
+            gerendert wird, statt ein PDF hochzuladen. Wird ignoriert,
+            falls file angegeben ist.
+        validate: Falls True (Standard), werden Rechnungen abgelehnt, die
+            die EN16931-Geschäftsregeln oder die ZUGFeRD-XSD-Validierung
+            vor der Einbettung nicht bestehen.
 
     Returns:
-        The resulting Factur-X PDF as an ``application/pdf`` download.
+        Das resultierende Factur-X-PDF als application/pdf-Download.
 
     Raises:
-        HTTPException: 422 if the invoice JSON is invalid, business/XSD
-            validation fails, neither ``file`` nor ``template_id`` was
-            given, ``template_id`` is unknown, or the visual PDF and XML
-            could not be merged.
+        HTTPException: 422, falls das Rechnungs-JSON ungültig ist, die
+            Geschäfts-/XSD-Validierung fehlschlägt, weder file noch
+            template_id angegeben wurde, template_id unbekannt ist, oder
+            visuelles PDF und XML nicht zusammengeführt werden konnten.
     """
     try:
         invoice = GermanInvoice.model_validate_json(invoice_json)
@@ -359,14 +358,14 @@ async def generate_zugferd_pdf(
 
 @app.post("/api/v1/en16931/validate")
 def validate_en16931(invoice: GermanInvoice) -> Dict[str, Any]:
-    """Run EN16931 business-rule validation against a structured invoice."""
+    """Führt die EN16931-Geschäftsregel-Validierung für eine strukturierte Rechnung aus."""
     result = en16931_validator.validate(invoice)
     return api_response(data=result)
 
 
 @app.post("/api/v1/zugferd/validate-xsd")
 def validate_zugferd_xsd(invoice: GermanInvoice) -> Dict[str, Any]:
-    """Generate CII XML for a structured invoice and validate it against the ZUGFeRD XSD."""
+    """Erzeugt CII-XML für eine strukturierte Rechnung und validiert es gegen die ZUGFeRD-XSD."""
     xml = cii_builder.build(invoice)
     result = xsd_validator.validate(xml)
 
@@ -375,17 +374,17 @@ def validate_zugferd_xsd(invoice: GermanInvoice) -> Dict[str, Any]:
 
 @app.post("/api/v1/zugferd/parse")
 async def convert_zugferd_xml_to_json(file: UploadFile = File(...)) -> Dict[str, Any]:
-    """
-    Parse a ZUGFeRD/Factur-X PDF or raw CII XML file back into structured JSON.
+    """Parst ein ZUGFeRD/Factur-X-PDF oder eine rohe CII-XML-Datei zurück in strukturiertes JSON.
 
     Args:
-        file: A ZUGFeRD/Factur-X PDF (with embedded XML) or a raw ``.xml`` file.
+        file: Ein ZUGFeRD/Factur-X-PDF (mit eingebettetem XML) oder eine rohe .xml-Datei.
 
     Returns:
-        The standard response envelope containing the parsed invoice.
+        Der Standard-Antwort-Umschlag mit der geparsten Rechnung.
 
     Raises:
-        HTTPException: 400 if no CII XML could be extracted or parsed from the file.
+        HTTPException: 400, falls kein CII-XML aus der Datei extrahiert
+            oder geparst werden konnte.
     """
     contents = await file.read()
 
@@ -404,29 +403,29 @@ async def convert_zugferd_xml_to_json(file: UploadFile = File(...)) -> Dict[str,
 
 @app.post("/extract-invoice", include_in_schema=False)
 async def extract_invoice_legacy(file: UploadFile = File(...)) -> Dict[str, Any]:
-    """Deprecated alias for :func:`extract_invoice`."""
+    """Veralteter Alias für extract_invoice."""
     return await extract_invoice(file)
 
 
 @app.post("/generate/zugferd-cii", include_in_schema=False)
 def generate_zugferd_cii_legacy(invoice: GermanInvoice) -> Response:
-    """Deprecated alias for :func:`generate_zugferd_cii`."""
+    """Veralteter Alias für generate_zugferd_cii."""
     return generate_zugferd_cii(invoice)
 
 
 @app.post("/validate/en16931", include_in_schema=False)
 def validate_en16931_legacy(invoice: GermanInvoice) -> Dict[str, Any]:
-    """Deprecated alias for :func:`validate_en16931`."""
+    """Veralteter Alias für validate_en16931."""
     return validate_en16931(invoice)
 
 
 @app.post("/validate/zugferd-xsd", include_in_schema=False)
 def validate_zugferd_xsd_legacy(invoice: GermanInvoice) -> Dict[str, Any]:
-    """Deprecated alias for :func:`validate_zugferd_xsd`."""
+    """Veralteter Alias für validate_zugferd_xsd."""
     return validate_zugferd_xsd(invoice)
 
 
 @app.post("/convert/zugferd-xml-to-json", include_in_schema=False)
 async def convert_zugferd_xml_to_json_legacy(file: UploadFile = File(...)) -> Dict[str, Any]:
-    """Deprecated alias for :func:`convert_zugferd_xml_to_json`."""
+    """Veralteter Alias für convert_zugferd_xml_to_json."""
     return await convert_zugferd_xml_to_json(file)

@@ -1,10 +1,12 @@
-"""AI controller: OCR text extraction + regex pre-pass + LLM-based invoice
-field extraction (local Ollama or the Gemini API), all in one place.
+"""KI-Controller: OCR-Texterkennung + Regex-Vorpass + LLM-basierte
+Rechnungsfeld-Extraktion (lokales Ollama oder die Gemini-API), alles an
+einem Ort.
 
-Pipeline: a PDF/image is OCR'd to plain text (:class:`OCRProcessor`), a
-deterministic regex pass pulls out strict-format fields (IBAN/BIC/dates/VAT
-IDs, see :class:`OCRFieldExtractor`), then an LLM (:class:`InvoiceAIProcessor`
-or :class:`GeminiAIProcessor`) verifies/completes the rest from the raw text.
+Pipeline: Ein PDF/Bild wird per OCR zu Klartext (OCRProcessor), ein
+deterministischer Regex-Durchlauf extrahiert strikt formatierte Felder
+(IBAN/BIC/Datumsangaben/USt-IdNrn., siehe OCRFieldExtractor), dann prüft
+und vervollständigt ein LLM (InvoiceAIProcessor oder GeminiAIProcessor)
+den Rest anhand des Rohtexts.
 """
 
 import io
@@ -21,19 +23,43 @@ import fitz  # pymupdf
 import pytesseract
 import requests
 from PIL import Image, ImageFilter, ImageOps
-
-from utils import normalize_date
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
+_DATE_FORMATS = ["%d.%m.%Y", "%d.%m.%y"]
+
+
+def _normalize_date(date_str: Optional[str]) -> Optional[str]:
+    """Wandelt ein deutsches Datumsformat (z. B. "06.05.2026") in ISO 8601 um.
+
+    Args:
+        date_str: Rohes Datum, wie es vom KI-Modell geliefert wird.
+
+    Returns:
+        Das Datum im Format "YYYY-MM-DD", oder None bei leerem/unbekanntem Format.
+    """
+    if not date_str:
+        return None
+
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(date_str, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+
+    logger.warning("Could not normalize date string: %r", date_str)
+    return None
+
 
 # --------------------------------------------------------------------------
-# OCR text extraction (Tesseract + PyMuPDF)
+# OCR-Texterkennung (Tesseract + PyMuPDF)
 # --------------------------------------------------------------------------
 
-# Common Windows install locations, used as a fallback when the "tesseract"
-# command isn't on PATH (some installer builds don't offer an "Add to PATH"
-# option). Only used if the command isn't already resolvable.
+# Gängige Windows-Installationspfade, als Fallback falls der Befehl
+# "tesseract" nicht im PATH liegt (manche Installer bieten keine
+# "Add to PATH"-Option an). Wird nur genutzt, wenn der Befehl nicht
+# bereits auflösbar ist.
 _WINDOWS_FALLBACK_PATHS = [
     Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
     Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
@@ -41,7 +67,7 @@ _WINDOWS_FALLBACK_PATHS = [
 
 
 def _resolve_tesseract_cmd() -> None:
-    """Point pytesseract at a known Tesseract install if it isn't already on PATH."""
+    """Verweist pytesseract auf eine bekannte Tesseract-Installation, falls sie nicht im PATH liegt."""
     if shutil.which(pytesseract.pytesseract.tesseract_cmd):
         return
 
@@ -56,22 +82,21 @@ _resolve_tesseract_cmd()
 
 
 class OCRExtractionError(Exception):
-    """Raised when text could not be extracted from an uploaded document."""
+    """Wird ausgelöst, wenn aus einem hochgeladenen Dokument kein Text extrahiert werden konnte."""
 
 
 class OCRProcessor:
-    """
-    Extracts plain text from invoice documents (PDF or image) for downstream
-    AI-based field extraction.
+    """Extrahiert Klartext aus Rechnungsdokumenten (PDF oder Bild) für die
+    nachgelagerte KI-basierte Feldextraktion.
 
-    Text-based PDFs are read directly via PyMuPDF. Image files, and PDFs
-    with no embedded text (i.e. scanned documents), are rasterized and run
-    through Tesseract OCR.
+    Textbasierte PDFs werden direkt per PyMuPDF gelesen. Bilddateien sowie
+    PDFs ohne eingebetteten Text (also gescannte Dokumente) werden
+    rasterisiert und per Tesseract-OCR verarbeitet.
 
     Attributes:
-        lang: Tesseract language string (e.g. ``"deu+eng"``).
-        psm: Tesseract page segmentation mode.
-        ocr_dpi: DPI used when rasterizing PDF pages for OCR fallback.
+        lang: Tesseract-Sprachstring (z. B. "deu+eng").
+        psm: Tesseract Page-Segmentation-Mode.
+        ocr_dpi: DPI-Wert beim Rasterisieren von PDF-Seiten für den OCR-Fallback.
     """
 
     def __init__(self, lang: str = "deu+eng", psm: int = 6, ocr_dpi: int = 200) -> None:
@@ -83,7 +108,7 @@ class OCRProcessor:
         return f"--psm {self.psm}"
 
     def _run_tesseract(self, image: Image.Image) -> str:
-        """Run Tesseract on a preprocessed image, translating its errors to :class:`OCRExtractionError`."""
+        """Führt Tesseract auf einem vorverarbeiteten Bild aus und übersetzt dessen Fehler in OCRExtractionError."""
         try:
             return pytesseract.image_to_string(
                 image,
@@ -101,7 +126,7 @@ class OCRProcessor:
             raise OCRExtractionError(f"Tesseract OCR failed: {exc}") from exc
 
     def _preprocess_image(self, image: Image.Image) -> Image.Image:
-        """Apply grayscale, autocontrast, upscaling and sharpening to improve OCR accuracy."""
+        """Wendet Graustufen, Autokontrast, Hochskalierung und Schärfung an, um die OCR-Genauigkeit zu verbessern."""
         image = image.convert("RGBA")
         image = image.convert("L")
         image = ImageOps.autocontrast(image)
@@ -110,12 +135,12 @@ class OCRProcessor:
         return image
 
     def extract_text_from_image(self, contents: bytes) -> str:
-        """
-        Run Tesseract OCR on an image file.
+        """Führt Tesseract-OCR auf einer Bilddatei aus.
 
         Raises:
-            OCRExtractionError: If the bytes cannot be decoded as an image,
-                or Tesseract is not installed/fails to process it.
+            OCRExtractionError: Falls die Bytes nicht als Bild dekodiert
+                werden können, oder Tesseract nicht installiert ist bzw.
+                die Verarbeitung fehlschlägt.
         """
         try:
             image = Image.open(io.BytesIO(contents))
@@ -129,13 +154,13 @@ class OCRProcessor:
         return text
 
     def extract_text_from_pdf(self, contents: bytes) -> str:
-        """
-        Extract text from a PDF, preferring the embedded text layer and
-        falling back to page-by-page OCR for scanned documents.
+        """Extrahiert Text aus einem PDF, bevorzugt aus der eingebetteten
+        Textebene, mit Fallback auf seitenweise OCR für gescannte Dokumente.
 
         Raises:
-            OCRExtractionError: If the bytes cannot be opened as a PDF, or
-                (for scanned PDFs) Tesseract is not installed/fails.
+            OCRExtractionError: Falls die Bytes nicht als PDF geöffnet
+                werden können, oder (bei gescannten PDFs) Tesseract nicht
+                installiert ist bzw. fehlschlägt.
         """
         try:
             doc = fitz.open(stream=contents, filetype="pdf")
@@ -148,10 +173,10 @@ class OCRProcessor:
             text += page.get_text() + "\n"
 
         if text.strip():
-            logger.debug("Extracted %d characters directly from PDF text layer", len(text))
+            logger.debug("%d Zeichen direkt aus der PDF-Textebene extrahiert", len(text))
             return text
 
-        logger.info("PDF has no embedded text layer, falling back to OCR")
+        logger.info("PDF hat keine eingebettete Textebene, Fallback auf OCR")
         ocr_text = ""
 
         for page in doc:
@@ -164,7 +189,7 @@ class OCRProcessor:
         return ocr_text
 
     def extract_text_from_file(self, contents: bytes, filename: str) -> str:
-        """Extract text from an uploaded invoice file, dispatching by extension."""
+        """Extrahiert Text aus einer hochgeladenen Rechnungsdatei, Auswahl anhand der Dateiendung."""
         if filename.lower().endswith(".pdf"):
             return self.extract_text_from_pdf(contents)
 
@@ -172,7 +197,7 @@ class OCRProcessor:
 
 
 # --------------------------------------------------------------------------
-# Deterministic regex pre-pass (IBAN, BIC, dates, VAT ID candidates)
+# Deterministischer Regex-Vorpass (IBAN, BIC, Datumsangaben, USt-IdNr.-Kandidaten)
 # --------------------------------------------------------------------------
 
 _IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{1,4}){2,7}\b")
@@ -186,31 +211,31 @@ _DUE_DATE_LABELS = re.compile(
 _ISSUE_DATE_LABELS = re.compile(
     r"(rechnungsdatum|invoice\s*date|ausstellungsdatum|\bdatum\b)", re.IGNORECASE
 )
-# Recognized so its date gets consumed/skipped during sequential label<->date
-# matching -- otherwise an unrecognized "Lieferdatum" between issue and due
-# date labels shifts every later date assignment off by one.
+# Wird erkannt, damit sein Datum beim sequenziellen Label<->Datum-Matching
+# konsumiert/übersprungen wird -- sonst verschiebt ein unerkanntes
+# "Lieferdatum" zwischen Rechnungs- und Fälligkeitsdatum-Label jede
+# spätere Datumszuordnung um eins.
 _DELIVERY_DATE_LABELS = re.compile(
     r"(lieferdatum|delivery\s*date|leistungsdatum)", re.IGNORECASE
 )
 
 
 class OCRFieldExtractor:
-    """
-    Extracts IBAN, BIC, dates, and VAT ID candidates directly from raw OCR
-    text via regex, without involving an LLM.
+    """Extrahiert IBAN, BIC, Datumsangaben und USt-IdNr.-Kandidaten direkt
+    aus rohem OCR-Text per Regex, ohne ein LLM einzubeziehen.
 
-    The result is a "draft" dict meant to be handed to the AI extraction
-    step, which verifies/corrects it and fills in everything that requires
-    contextual understanding (see :class:`BaseInvoiceAIProcessor`).
+    Das Ergebnis ist ein "Entwurfs"-Dict, das an den KI-Extraktionsschritt
+    übergeben wird, welcher es prüft/korrigiert und alles ergänzt, was
+    kontextuelles Verständnis erfordert (siehe BaseInvoiceAIProcessor).
     """
 
     def extract(self, text: str) -> Dict[str, Any]:
-        """
+        """Führt den Regex-Vorpass auf dem OCR-Text aus.
+
         Returns:
-            A dict with the keys ``iban``, ``bic``, ``invoice_date``,
-            ``due_date``, ``vat_id_candidates`` (list), and ``currency``.
-            Any field that couldn't be found is ``None`` (or an empty list
-            for candidates).
+            Ein Dict mit den Schlüsseln iban, bic, invoice_date, due_date,
+            vat_id_candidates (Liste) und currency. Nicht gefundene Felder
+            sind None (bzw. eine leere Liste für vat_id_candidates).
         """
         invoice_date, due_date = self._find_dates(text)
         return {
@@ -247,17 +272,16 @@ class OCRFieldExtractor:
         return None
 
     def _find_dates(self, text: str) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Find the issue date and due date by matching labels to dates in text
-        order.
+        """Findet Rechnungs- und Fälligkeitsdatum durch Zuordnung von Labels zu Daten in Textreihenfolge.
 
-        Handles both inline layouts (``Rechnungsdatum: 06.05.2026``) and
-        OCR'd table layouts, where a header row (``Rechnungsdatum
-        Falligkeitsdatum``) is followed by a separate value row
-        (``06.05.2026 20.05.2026``) -- labels and dates are matched
-        positionally in the order they appear. A "Lieferdatum" (delivery
-        date) label in between is recognized (and its date skipped) so it
-        doesn't shift the invoice/due date pairing off by one.
+        Behandelt sowohl Inline-Layouts ("Rechnungsdatum: 06.05.2026") als
+        auch OCR-Tabellenlayouts, bei denen eine Kopfzeile ("Rechnungsdatum
+        Falligkeitsdatum") von einer separaten Wertezeile
+        ("06.05.2026 20.05.2026") gefolgt wird -- Labels und Daten werden
+        positionell in Erscheinungsreihenfolge zugeordnet. Ein
+        dazwischenliegendes "Lieferdatum"-Label wird erkannt (und dessen
+        Datum übersprungen), damit es die Zuordnung von Rechnungs- und
+        Fälligkeitsdatum nicht um eins verschiebt.
         """
         labels = sorted(
             [(m.start(), "invoice_date") for m in _ISSUE_DATE_LABELS.finditer(text)]
@@ -269,48 +293,46 @@ class OCRFieldExtractor:
         result: Dict[str, Optional[str]] = {"invoice_date": None, "due_date": None, "delivery_date": None}
         for (_, field), raw_date in zip(labels, dates):
             if result[field] is None:
-                result[field] = normalize_date(raw_date)
+                result[field] = _normalize_date(raw_date)
 
         return result["invoice_date"], result["due_date"]
 
 
 # --------------------------------------------------------------------------
-# LLM-based field extraction (Ollama / Gemini)
+# LLM-basierte Feldextraktion (Ollama / Gemini)
 # --------------------------------------------------------------------------
 
 
 class AIServiceError(Exception):
-    """Base exception for failures during AI-based invoice extraction."""
+    """Basisausnahme für Fehler während der KI-basierten Rechnungsextraktion."""
 
 
 class AIConnectionError(AIServiceError):
-    """Raised when the AI backend cannot be reached or times out."""
+    """Wird ausgelöst, wenn das KI-Backend nicht erreichbar ist oder ein Timeout auftritt."""
 
 
 class AIResponseError(AIServiceError):
-    """Raised when the AI backend returns a response that is missing, malformed, or not valid JSON."""
+    """Wird ausgelöst, wenn die Antwort des KI-Backends fehlt, fehlerhaft oder kein gültiges JSON ist."""
 
 
 class BaseInvoiceAIProcessor:
-    """
-    Shared prompt-building logic for invoice field extraction.
+    """Gemeinsame Prompt-Erzeugungslogik für die Rechnungsfeld-Extraktion.
 
-    Subclasses implement :meth:`extract` against a specific LLM backend
-    (Ollama, Gemini, ...) but all send the same extraction prompt and
-    return the same raw field dictionary.
+    Unterklassen implementieren extract() gegen ein konkretes LLM-Backend
+    (Ollama, Gemini, ...), senden aber alle denselben Extraktions-Prompt
+    und liefern dasselbe rohe Feld-Dictionary zurück.
     """
 
     def _build_prompt(self, text: str, draft: Optional[Dict[str, Any]] = None) -> str:
-        """
-        Build the extraction prompt sent to the LLM.
+        """Baut den an das LLM gesendeten Extraktions-Prompt auf.
 
         Args:
-            text: Raw OCR/plain text extracted from the invoice document.
-            draft: Optional pre-extracted fields from
-                :class:`OCRFieldExtractor` (IBAN, BIC, dates, VAT ID
-                candidates found via regex). When given, the model is asked
-                to verify/correct these instead of extracting them from
-                scratch.
+            text: Roher OCR-/Klartext, extrahiert aus dem Rechnungsdokument.
+            draft: Optionale, vorab extrahierte Felder aus OCRFieldExtractor
+                (per Regex gefundene IBAN, BIC, Datumsangaben,
+                USt-IdNr.-Kandidaten). Falls angegeben, wird das Modell
+                gebeten, diese zu prüfen/korrigieren statt sie neu zu
+                extrahieren.
         """
         draft_section = ""
         if draft:
@@ -381,19 +403,18 @@ Text:
 """
 
     def extract(self, text: str, draft: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Extract raw invoice fields from OCR text. Implemented by subclasses."""
+        """Extrahiert rohe Rechnungsfelder aus OCR-Text. Implementiert von Unterklassen."""
         raise NotImplementedError
 
 
 class InvoiceAIProcessor(BaseInvoiceAIProcessor):
-    """
-    Extracts structured invoice fields from raw OCR/plain text using a local
-    Ollama LLM instance.
+    """Extrahiert strukturierte Rechnungsfelder aus rohem OCR-/Klartext
+    mittels einer lokalen Ollama-LLM-Instanz.
 
     Attributes:
-        base_url: Base URL of the Ollama server (e.g. "http://localhost:11434").
-        model: Name of the Ollama model to use for extraction.
-        timeout: Request timeout in seconds for the Ollama HTTP call.
+        base_url: Basis-URL des Ollama-Servers (z. B. "http://localhost:11434").
+        model: Name des zu nutzenden Ollama-Modells.
+        timeout: Timeout in Sekunden für den Ollama-HTTP-Aufruf.
     """
 
     DEFAULT_BASE_URL = "http://localhost:11434"
@@ -411,15 +432,14 @@ class InvoiceAIProcessor(BaseInvoiceAIProcessor):
         self.timeout = timeout
 
     def extract(self, text: str, draft: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """
-        Send OCR text to the local LLM and parse the structured JSON response.
+        """Sendet OCR-Text an das lokale LLM und parst die strukturierte JSON-Antwort.
 
         Raises:
-            AIConnectionError: If the Ollama endpoint could not be reached
-                or the request timed out.
-            AIResponseError: If Ollama returned an HTTP error, a non-JSON
-                payload, or a payload that does not contain a usable
-                'response' field.
+            AIConnectionError: Falls der Ollama-Endpunkt nicht erreichbar
+                war oder die Anfrage einen Timeout hatte.
+            AIResponseError: Falls Ollama einen HTTP-Fehler, eine
+                Nicht-JSON-Antwort, oder eine Antwort ohne verwertbares
+                'response'-Feld zurückgab.
         """
         prompt = self._build_prompt(text, draft)
         logger.debug("Sending extraction request to Ollama model '%s'", self.model)
@@ -465,7 +485,7 @@ class InvoiceAIProcessor(BaseInvoiceAIProcessor):
 
     @staticmethod
     def _strip_code_fences(text: str) -> str:
-        """Remove a surrounding ```json ... ``` / ``` ... ``` markdown fence, if present."""
+        """Entfernt einen umschließenden ```json ... ``` / ``` ... ``` Markdown-Codeblock, falls vorhanden."""
         text = text.strip()
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*```$", "", text)
@@ -473,7 +493,7 @@ class InvoiceAIProcessor(BaseInvoiceAIProcessor):
 
     @staticmethod
     def _extract_json_object(text: str) -> str:
-        """Slice out the outermost {...} object, in case the model added surrounding prose."""
+        """Schneidet das äußerste {...}-Objekt heraus, falls das Modell umgebenden Fließtext ergänzt hat."""
         start = text.find("{")
         end = text.rfind("}")
         if start != -1 and end != -1 and end > start:
@@ -482,12 +502,12 @@ class InvoiceAIProcessor(BaseInvoiceAIProcessor):
 
     @classmethod
     def _parse_model_json(cls, raw_response: str) -> Dict[str, Any]:
-        """
-        Parse the model's raw text output as a JSON object.
+        """Parst die rohe Textausgabe des Modells als JSON-Objekt.
 
-        LLMs occasionally wrap JSON in markdown code fences or add stray
-        prose around it despite being asked for raw JSON. This tries a few
-        increasingly lenient extraction strategies before giving up.
+        LLMs verpacken JSON gelegentlich in Markdown-Codeblöcke oder fügen
+        vereinzelten Fließtext hinzu, obwohl reines JSON angefragt wurde.
+        Dies versucht mehrere zunehmend tolerante Extraktionsstrategien,
+        bevor aufgegeben wird.
         """
         stripped = cls._strip_code_fences(raw_response)
         candidates = [raw_response, stripped, cls._extract_json_object(stripped)]
@@ -512,16 +532,15 @@ class InvoiceAIProcessor(BaseInvoiceAIProcessor):
 
 
 class GeminiAIProcessor(BaseInvoiceAIProcessor):
-    """
-    Extracts structured invoice fields using Google's Gemini API (free tier).
+    """Extrahiert strukturierte Rechnungsfelder mittels der Google-Gemini-API (Free Tier).
 
-    Get a free API key at https://aistudio.google.com/apikey and set it via
-    the ``GEMINI_API_KEY`` environment variable, or pass it explicitly.
+    Einen kostenlosen API-Key gibt es unter https://aistudio.google.com/apikey,
+    gesetzt über die Umgebungsvariable GEMINI_API_KEY oder explizit übergeben.
 
     Attributes:
-        api_key: Gemini API key.
-        model: Gemini model name (e.g. "gemini-flash-latest").
-        timeout: Request timeout in seconds.
+        api_key: Gemini-API-Key.
+        model: Name des Gemini-Modells (z. B. "gemini-flash-latest").
+        timeout: Timeout in Sekunden.
     """
 
     DEFAULT_MODEL = "gemini-flash-latest"
@@ -541,15 +560,14 @@ class GeminiAIProcessor(BaseInvoiceAIProcessor):
         self.timeout = timeout
 
     def extract(self, text: str, draft: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """
-        Send OCR text to the Gemini API and parse the structured JSON response.
+        """Sendet OCR-Text an die Gemini-API und parst die strukturierte JSON-Antwort.
 
         Raises:
-            AIConnectionError: If the Gemini API could not be reached or
-                the request timed out.
-            AIResponseError: If Gemini returned an HTTP error (e.g. invalid
-                API key, rate limit), blocked the response, or returned an
-                unusable/non-JSON payload.
+            AIConnectionError: Falls die Gemini-API nicht erreichbar war
+                oder die Anfrage einen Timeout hatte.
+            AIResponseError: Falls Gemini einen HTTP-Fehler zurückgab
+                (z. B. ungültiger API-Key, Rate-Limit), die Antwort
+                blockierte, oder eine unverwertbare/Nicht-JSON-Antwort lieferte.
         """
         prompt = self._build_prompt(text, draft)
         logger.debug("Sending extraction request to Gemini model '%s'", self.model)
@@ -575,8 +593,8 @@ class GeminiAIProcessor(BaseInvoiceAIProcessor):
                 logger.error("Gemini request timed out after %ss", self.timeout)
                 raise AIConnectionError("Gemini request timed out") from exc
             except requests.exceptions.HTTPError as exc:
-                # The API key is sent via header (never in the URL), so it's safe
-                # to include the status/body here without leaking credentials.
+                # Der API-Key wird per Header gesendet (nie in der URL), daher
+                # ist es unbedenklich, Status/Body hier ohne Credential-Leak einzubinden.
                 status = exc.response.status_code if exc.response is not None else None
                 if status == 503 and attempt < self.MAX_OVERLOAD_RETRIES:
                     logger.warning(
@@ -614,12 +632,11 @@ class GeminiAIProcessor(BaseInvoiceAIProcessor):
 
 
 class FallbackAIProcessor(BaseInvoiceAIProcessor):
-    """
-    Tries a primary AI processor first, and only falls back to a secondary
-    one if the primary is unreachable or errors out.
+    """Versucht zuerst einen primären KI-Prozessor und weicht nur bei
+    Nichterreichbarkeit oder Fehler auf einen sekundären aus.
 
-    Used to prefer the local, free Ollama backend when it's running, while
-    still working automatically (via Gemini) when it isn't.
+    Dient dazu, das lokale, kostenlose Ollama-Backend zu bevorzugen, wenn
+    es läuft, aber automatisch (über Gemini) weiterzufunktionieren, wenn nicht.
     """
 
     def __init__(self, primary: BaseInvoiceAIProcessor, fallback: BaseInvoiceAIProcessor) -> None:
@@ -627,12 +644,12 @@ class FallbackAIProcessor(BaseInvoiceAIProcessor):
         self.fallback = fallback
 
     def extract(self, text: str, draft: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """
-        Extract invoice fields via the primary processor, falling back to
-        the secondary one on any :class:`AIServiceError`.
+        """Extrahiert Rechnungsfelder über den primären Prozessor, mit
+        Rückfall auf den sekundären bei jedem AIServiceError.
 
         Raises:
-            AIServiceError: If both the primary and fallback processor fail.
+            AIServiceError: Falls sowohl der primäre als auch der
+                Fallback-Prozessor fehlschlagen.
         """
         try:
             return self.primary.extract(text, draft)
@@ -647,13 +664,13 @@ class FallbackAIProcessor(BaseInvoiceAIProcessor):
 
 
 def get_default_ai_processor() -> BaseInvoiceAIProcessor:
-    """
-    Build the default AI processor based on environment configuration.
+    """Baut den Standard-KI-Prozessor anhand der Umgebungskonfiguration auf.
 
-    Always prefers the local, free Ollama backend. If ``GEMINI_API_KEY`` is
-    set, Gemini is wired up as an automatic fallback for when Ollama isn't
-    running or fails -- no manual switching required. Without a Gemini key,
-    only Ollama is used (unchanged behavior).
+    Bevorzugt stets das lokale, kostenlose Ollama-Backend. Falls
+    GEMINI_API_KEY gesetzt ist, wird Gemini als automatischer Fallback
+    verdrahtet, falls Ollama nicht läuft oder fehlschlägt -- kein
+    manuelles Umschalten nötig. Ohne Gemini-Key wird nur Ollama genutzt
+    (unverändertes Verhalten).
     """
     ollama = InvoiceAIProcessor()
 

@@ -1,4 +1,4 @@
-"""Static HTML/JS source for the local invoice upload/testing interface."""
+"""Statischer HTML/JS-Quelltext für die lokale Rechnungs-Upload-/Testoberfläche."""
 
 UPLOAD_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="de">

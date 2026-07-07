@@ -1,8 +1,8 @@
-"""Renders a human-readable visual PDF page for a GermanInvoice, using one
-of 3 built-in branding styles ("XPDF Vorlage #1-3"). Used as the visual
-carrier before embedding CII XML (see :mod:`controllers.invoice_controller`),
-so the resulting Factur-X PDF actually displays the real invoice data
-instead of static placeholder text.
+"""Rendert eine menschenlesbare, visuelle PDF-Seite für eine GermanInvoice,
+mit einem von 3 eingebauten Branding-Stilen ("Vorlage #1-3"). Dient als
+visueller Träger vor dem Einbetten des CII-XML (siehe
+controllers.invoice_controller), sodass das resultierende Factur-X-PDF die
+echten Rechnungsdaten statt statischem Platzhaltertext anzeigt.
 """
 
 import logging
@@ -23,7 +23,7 @@ RIGHT = 545
 
 @dataclass(frozen=True)
 class TemplateStyle:
-    """Visual branding for one built-in template."""
+    """Visuelles Branding für eine eingebaute Vorlage."""
 
     label: str
     accent: Tuple[float, float, float]
@@ -39,24 +39,25 @@ TEMPLATE_STYLES = {
 
 
 class UnknownTemplateError(Exception):
-    """Raised when an unknown template id is requested."""
+    """Wird ausgelöst, wenn eine unbekannte Vorlagen-ID angefragt wird."""
 
 
 class VisualInvoiceRenderer:
-    """Renders a branded, human-readable visual PDF page from a GermanInvoice."""
+    """Rendert eine gebrandete, menschenlesbare visuelle PDF-Seite aus einer GermanInvoice."""
 
     def render(self, invoice: GermanInvoice, template_id: int) -> bytes:
-        """
+        """Rendert die Rechnung als einseitiges PDF im gewählten Vorlagenstil.
+
         Args:
-            invoice: The structured invoice to render.
-            template_id: Which built-in style to use (1, 2, or 3).
+            invoice: Die zu rendernde strukturierte Rechnung.
+            template_id: Welcher eingebaute Stil verwendet werden soll (1, 2 oder 3).
 
         Returns:
-            A single-page PDF (as bytes) showing the invoice with the
-            chosen style's logo/accent color.
+            Ein einseitiges PDF (als Bytes), das die Rechnung mit Logo/Akzentfarbe
+            der gewählten Vorlage zeigt.
 
         Raises:
-            UnknownTemplateError: If ``template_id`` isn't 1, 2, or 3.
+            UnknownTemplateError: Falls template_id nicht 1, 2 oder 3 ist.
         """
         style = TEMPLATE_STYLES.get(template_id)
         if style is None:
@@ -67,16 +68,20 @@ class VisualInvoiceRenderer:
         currency = invoice.invoice.currency or "EUR"
 
         def text(x, y, s, size=10, font="helv", color=BLACK):
+            """Schreibt linksbündigen Text an die angegebene Position."""
             page.insert_text((x, y), s, fontsize=size, fontname=font, color=color)
 
         def rtext(x_right, y, s, size=10, font="helv", color=BLACK):
+            """Schreibt rechtsbündigen Text, endend an x_right."""
             w = fitz.get_text_length(s, fontname=font, fontsize=size)
             page.insert_text((x_right - w, y), s, fontsize=size, fontname=font, color=color)
 
         def hline(y, x0=MARGIN, x1=RIGHT, width=0.75, color=BLACK):
+            """Zeichnet eine horizontale Trennlinie."""
             page.draw_line((x0, y), (x1, y), color=color, width=width)
 
         def address_line(address) -> Optional[str]:
+            """Formatiert eine Address-Instanz zu einer einzeiligen Anschrift."""
             if not address:
                 return None
             return f"{address.line_one}, {address.postcode} {address.city}"
