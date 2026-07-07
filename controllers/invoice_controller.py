@@ -113,7 +113,8 @@ def build_exchanged_document(root, invoice) -> None:
     """Baut den ExchangedDocument-Block mit Rechnungsnummer, Typ und Ausstellungsdatum."""
     document = SubElement(root, qname("rsm", "ExchangedDocument"))
     add_text(document, "ram", "ID", invoice.number)
-    add_text(document, "ram", "TypeCode", getattr(invoice, "type_code", "380"))
+    # 380 = Handelsrechnung (UNTDID 1001)
+    add_text(document, "ram", "TypeCode", "380")
 
     issue_date = SubElement(document, qname("ram", "IssueDateTime"))
     date_node = add_text(
@@ -159,10 +160,6 @@ def build_line_item(transaction, line) -> None:
 
     product = SubElement(line_item, qname("ram", "SpecifiedTradeProduct"))
     add_text(product, "ram", "Name", line.name)
-
-    description = getattr(line, "description", None)
-    if description:
-        add_text(product, "ram", "Description", description)
 
     agreement = SubElement(line_item, qname("ram", "SpecifiedLineTradeAgreement"))
     gross_price = SubElement(agreement, qname("ram", "GrossPriceProductTradePrice"))
@@ -235,10 +232,6 @@ def build_header_agreement(transaction, invoice: GermanInvoice) -> None:
         qname("ram", "ApplicableHeaderTradeAgreement"),
     )
 
-    buyer_reference = getattr(invoice.invoice, "buyer_reference", None)
-    if buyer_reference:
-        add_text(header_agreement, "ram", "BuyerReference", buyer_reference)
-
     add_trade_party(header_agreement, "SellerTradeParty", invoice.seller)
     add_trade_party(header_agreement, "BuyerTradeParty", invoice.buyer)
 
@@ -252,11 +245,8 @@ def build_payment_means(header_settlement, payment_data) -> None:
         header_settlement,
         qname("ram", "SpecifiedTradeSettlementPaymentMeans"),
     )
-    add_text(payment, "ram", "TypeCode", getattr(payment_data, "type_code", "58"))
-
-    payment_info = getattr(payment_data, "information", None)
-    if payment_info:
-        add_text(payment, "ram", "Information", payment_info)
+    # 58 = SEPA-Überweisung (UNTDID 4461)
+    add_text(payment, "ram", "TypeCode", "58")
 
     account = SubElement(payment, qname("ram", "PayeePartyCreditorFinancialAccount"))
     add_text(account, "ram", "IBANID", payment_data.iban)

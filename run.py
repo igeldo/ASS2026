@@ -1,8 +1,9 @@
-"""Convenience launcher for the dev server.
+"""Komfort-Starter für den Entwicklungsserver.
 
-Resolves the project root from this file's own location, so it starts the
-API reliably no matter which directory it is invoked from, or which
-computer/user account the repo is checked out under. Run with:
+Ermittelt das Projektstammverzeichnis aus dem Speicherort dieser Datei,
+sodass die API zuverlässig startet — unabhängig davon, aus welchem
+Verzeichnis der Aufruf erfolgt oder unter welchem Rechner/Benutzerkonto
+das Repo ausgecheckt ist. Start mit:
 
     python run.py
 """

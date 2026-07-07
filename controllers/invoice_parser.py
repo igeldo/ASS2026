@@ -1,36 +1,16 @@
 """Normalisiert rohe, KI-extrahierte Rechnungsfelder zu sauberen, typisierten Werten."""
 
 import logging
-from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from controllers.ai_controller import BaseInvoiceAIProcessor, OCRFieldExtractor, get_default_ai_processor
+from controllers.ai_controller import (
+    BaseInvoiceAIProcessor,
+    OCRFieldExtractor,
+    get_default_ai_processor,
+    normalize_date,
+)
 
 logger = logging.getLogger(__name__)
-
-_DATE_FORMATS = ["%d.%m.%Y", "%d.%m.%y"]
-
-
-def _normalize_date(date_str: Optional[str]) -> Optional[str]:
-    """Wandelt ein deutsches Datumsformat (z. B. "06.05.2026") in ISO 8601 um.
-
-    Args:
-        date_str: Rohes Datum, wie es vom KI-Modell geliefert wird.
-
-    Returns:
-        Das Datum im Format "YYYY-MM-DD", oder None bei leerem/unbekanntem Format.
-    """
-    if not date_str:
-        return None
-
-    for fmt in _DATE_FORMATS:
-        try:
-            return datetime.strptime(date_str, fmt).strftime("%Y-%m-%d")
-        except ValueError:
-            continue
-
-    logger.warning("Could not normalize date string: %r", date_str)
-    return None
 
 _default_processor = get_default_ai_processor()
 _field_extractor = OCRFieldExtractor()
@@ -103,7 +83,7 @@ def to_float(value: Any) -> Optional[float]:
     value = str(value)
     value = value.replace("€", "").replace("EUR", "").replace(" ", "").strip()
 
-    # German number format: 1.350,00 or 1350,00
+    # Deutsches Zahlenformat: 1.350,00 oder 1350,00
     if "," in value:
         value = value.replace(".", "").replace(",", ".")
 
@@ -140,23 +120,20 @@ def fix_vat(data: Dict[str, Any]) -> Dict[str, Any]:
     return data
 
 
-def clean_iban(value: Optional[str]) -> Optional[str]:
-    """Entfernt Leerzeichen aus einer IBAN, oder gibt None bei leerem Wert zurück."""
-    if not value:
-        return None
-
-    return str(value).replace(" ", "").strip()
-
-
 def clean_vat_id(value: Optional[str]) -> Optional[str]:
-    """Entfernt Leerzeichen aus einer USt-IdNr., oder gibt None bei leerem Wert zurück."""
+    """Entfernt Leerzeichen aus einem Code-Feld, oder gibt None bei leerem Wert zurück.
+
+    Gilt gleichermaßen für USt-IdNrn., IBANs und BIC/SWIFT-Codes, die alle
+    nur von eingestreuten Leerzeichen befreit werden müssen — siehe die
+    Aliasse clean_iban und clean_bic.
+    """
     if not value:
         return None
 
     return str(value).replace(" ", "").strip()
 
 
-# BIC/SWIFT-Codes und USt-IdNrn. werden gleich formatiert (Leerzeichen entfernen).
+clean_iban = clean_vat_id
 clean_bic = clean_vat_id
 
 
@@ -238,8 +215,8 @@ def parse_invoice(
 
     ai_data = fix_vat(ai_data)
 
-    ai_data["invoice_date"] = _normalize_date(ai_data.get("invoice_date"))
-    ai_data["due_date"] = _normalize_date(ai_data.get("due_date"))
+    ai_data["invoice_date"] = normalize_date(ai_data.get("invoice_date"))
+    ai_data["due_date"] = normalize_date(ai_data.get("due_date"))
 
     ai_data["iban"] = clean_iban(ai_data.get("iban"))
     ai_data["bic"] = clean_bic(ai_data.get("bic"))

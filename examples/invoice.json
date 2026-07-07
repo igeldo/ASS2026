@@ -14,8 +14,7 @@
       "line_one": "Seller Str. 1",
       "city": "Berlin",
       "country_id": "DE"
-    },
-    "contact": null
+    }
   },
   "buyer": {
     "name": "Buyer GmbH",
@@ -25,8 +24,7 @@
       "line_one": "Buyer Str. 2",
       "city": "Munich",
       "country_id": "DE"
-    },
-    "contact": null
+    }
   },
   "payment": {
     "iban": "DE89370400440532013000",

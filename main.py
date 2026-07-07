@@ -91,6 +91,53 @@ def error_response(errors: Union[str, List[Any]], status_code: int = 400) -> JSO
     )
 
 
+def _build_validated_cii_xml(
+    invoice: GermanInvoice, validate: bool
+) -> tuple[str, Dict[str, Any], Dict[str, Any]]:
+    """Erzeugt CII-XML für eine Rechnung inklusive EN16931- und XSD-Validierung.
+
+    Kapselt den gemeinsamen Ablauf der XML- und PDF-Erzeugungsrouten:
+    EN16931-Geschäftsvalidierung, CII-XML-Erzeugung, XSD-Validierung.
+
+    Args:
+        invoice: Die strukturierte Rechnung.
+        validate: Falls True, wird bei fehlgeschlagener Validierung eine
+            HTTPException (422) ausgelöst, statt das XML zurückzugeben.
+
+    Returns:
+        Ein Tupel (xml, business_result, xsd_result).
+
+    Raises:
+        HTTPException: 422, falls validate True ist und die EN16931- oder
+            XSD-Validierung fehlschlägt.
+    """
+    business_result = en16931_validator.validate(invoice)
+    if validate and not business_result["valid"]:
+        raise HTTPException(
+            status_code=422,
+            detail={"validation": "en16931", "errors": business_result["errors"]},
+        )
+
+    xml = cii_builder.build(invoice)
+
+    xsd_result = xsd_validator.validate(xml)
+    if validate and not xsd_result["valid"]:
+        raise HTTPException(
+            status_code=422,
+            detail={"validation": "zugferd_xsd", "errors": xsd_result["errors"]},
+        )
+
+    return xml, business_result, xsd_result
+
+
+def _validation_headers(business_result: Dict[str, Any], xsd_result: Dict[str, Any]) -> Dict[str, str]:
+    """Baut die Response-Header, die den Validierungsstatus anzeigen."""
+    return {
+        "X-EN16931-Valid": str(business_result["valid"]).lower(),
+        "X-ZUGFeRD-XSD-Valid": str(xsd_result["valid"]).lower(),
+    }
+
+
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
     """Wandelt ausgelöste HTTPException-Instanzen in den Standard-Fehlerumschlag um."""
@@ -226,35 +273,14 @@ def generate_zugferd_cii(
         HTTPException: 422, falls validate True ist und entweder die
             EN16931-Geschäftsvalidierung oder die XSD-Validierung fehlschlägt.
     """
-    business_result = en16931_validator.validate(invoice)
-    if validate and not business_result["valid"]:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "validation": "en16931",
-                "errors": business_result["errors"],
-            },
-        )
-
-    xml = cii_builder.build(invoice)
-
-    xsd_result = xsd_validator.validate(xml)
-    if validate and not xsd_result["valid"]:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "validation": "zugferd_xsd",
-                "errors": xsd_result["errors"],
-            },
-        )
+    xml, business_result, xsd_result = _build_validated_cii_xml(invoice, validate)
 
     return Response(
         content=xml,
         media_type="application/xml",
         headers={
             "X-API-Success": "true",
-            "X-EN16931-Valid": str(business_result["valid"]).lower(),
-            "X-ZUGFeRD-XSD-Valid": str(xsd_result["valid"]).lower(),
+            **_validation_headers(business_result, xsd_result),
         },
     )
 
@@ -311,21 +337,7 @@ async def generate_zugferd_pdf(
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()) from exc
 
-    business_result = en16931_validator.validate(invoice)
-    if validate and not business_result["valid"]:
-        raise HTTPException(
-            status_code=422,
-            detail={"validation": "en16931", "errors": business_result["errors"]},
-        )
-
-    xml = cii_builder.build(invoice)
-
-    xsd_result = xsd_validator.validate(xml)
-    if validate and not xsd_result["valid"]:
-        raise HTTPException(
-            status_code=422,
-            detail={"validation": "zugferd_xsd", "errors": xsd_result["errors"]},
-        )
+    xml, business_result, xsd_result = _build_validated_cii_xml(invoice, validate)
 
     if file is not None:
         pdf_bytes = await file.read()
@@ -350,8 +362,7 @@ async def generate_zugferd_pdf(
         media_type="application/pdf",
         headers={
             "Content-Disposition": f'attachment; filename="{invoice.invoice.number}.pdf"',
-            "X-EN16931-Valid": str(business_result["valid"]).lower(),
-            "X-ZUGFeRD-XSD-Valid": str(xsd_result["valid"]).lower(),
+            **_validation_headers(business_result, xsd_result),
         },
     )
 
@@ -399,33 +410,3 @@ async def convert_zugferd_xml_to_json(file: UploadFile = File(...)) -> Dict[str,
         data={"invoice": invoice},
         meta={"filename": file.filename},
     )
-
-
-@app.post("/extract-invoice", include_in_schema=False)
-async def extract_invoice_legacy(file: UploadFile = File(...)) -> Dict[str, Any]:
-    """Veralteter Alias für extract_invoice."""
-    return await extract_invoice(file)
-
-
-@app.post("/generate/zugferd-cii", include_in_schema=False)
-def generate_zugferd_cii_legacy(invoice: GermanInvoice) -> Response:
-    """Veralteter Alias für generate_zugferd_cii."""
-    return generate_zugferd_cii(invoice)
-
-
-@app.post("/validate/en16931", include_in_schema=False)
-def validate_en16931_legacy(invoice: GermanInvoice) -> Dict[str, Any]:
-    """Veralteter Alias für validate_en16931."""
-    return validate_en16931(invoice)
-
-
-@app.post("/validate/zugferd-xsd", include_in_schema=False)
-def validate_zugferd_xsd_legacy(invoice: GermanInvoice) -> Dict[str, Any]:
-    """Veralteter Alias für validate_zugferd_xsd."""
-    return validate_zugferd_xsd(invoice)
-
-
-@app.post("/convert/zugferd-xml-to-json", include_in_schema=False)
-async def convert_zugferd_xml_to_json_legacy(file: UploadFile = File(...)) -> Dict[str, Any]:
-    """Veralteter Alias für convert_zugferd_xml_to_json."""
-    return await convert_zugferd_xml_to_json(file)

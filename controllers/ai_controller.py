@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 _DATE_FORMATS = ["%d.%m.%Y", "%d.%m.%y"]
 
 
-def _normalize_date(date_str: Optional[str]) -> Optional[str]:
+def normalize_date(date_str: Optional[str]) -> Optional[str]:
     """Wandelt ein deutsches Datumsformat (z. B. "06.05.2026") in ISO 8601 um.
 
     Args:
@@ -105,6 +105,7 @@ class OCRProcessor:
         self.ocr_dpi = ocr_dpi
 
     def _tesseract_config(self) -> str:
+        """Baut den Tesseract-Konfigurationsstring aus dem Page-Segmentation-Mode auf."""
         return f"--psm {self.psm}"
 
     def _run_tesseract(self, image: Image.Image) -> str:
@@ -248,6 +249,7 @@ class OCRFieldExtractor:
         }
 
     def _find_iban(self, text: str) -> Optional[str]:
+        """Findet die erste plausible IBAN (15-34 Zeichen nach Entfernen der Leerzeichen) im Text, sonst None."""
         for match in _IBAN_RE.finditer(text):
             candidate = match.group(0).replace(" ", "")
             if 15 <= len(candidate) <= 34:
@@ -255,10 +257,12 @@ class OCRFieldExtractor:
         return None
 
     def _find_bic(self, text: str) -> Optional[str]:
+        """Findet einen mit "BIC" gekennzeichneten BIC/SWIFT-Code im Text, sonst None."""
         match = _BIC_RE.search(text)
         return match.group(1).upper() if match else None
 
     def _find_vat_id_candidates(self, text: str) -> List[str]:
+        """Sammelt alle eindeutigen USt-IdNr.-Kandidaten in der Reihenfolge ihres Auftretens."""
         seen = []
         for match in _VAT_ID_RE.finditer(text):
             candidate = match.group(0)
@@ -267,6 +271,7 @@ class OCRFieldExtractor:
         return seen
 
     def _find_currency(self, text: str) -> Optional[str]:
+        """Erkennt die Währung EUR anhand des Euro-Symbols oder des Kürzels "EUR", sonst None."""
         if "€" in text or re.search(r"\bEUR\b", text, re.IGNORECASE):
             return "EUR"
         return None
@@ -293,7 +298,7 @@ class OCRFieldExtractor:
         result: Dict[str, Optional[str]] = {"invoice_date": None, "due_date": None, "delivery_date": None}
         for (_, field), raw_date in zip(labels, dates):
             if result[field] is None:
-                result[field] = _normalize_date(raw_date)
+                result[field] = normalize_date(raw_date)
 
         return result["invoice_date"], result["due_date"]
 

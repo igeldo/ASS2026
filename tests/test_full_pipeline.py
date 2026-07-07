@@ -1,9 +1,9 @@
 """Happy-Path-Integrationstest für die Rechnungs-Pipeline.
 
 Prüft den vollständigen Weg durch die echte FastAPI-App (OCR/KI-Extraktion
--> Mapping -> Factur-X-PDF -> XSD/EN16931-Validierung). Der lokale
-Ollama-Aufruf wird gemockt (siehe `conftest.py`/`client`-Fixture), es wird
-also keine laufende Ollama/Tesseract-Instanz benötigt.
+-> Mapping -> Factur-X-PDF -> XSD/EN16931-Validierung). OCR und der lokale
+Ollama-Aufruf werden per monkeypatch direkt im Test gemockt, es wird also
+keine laufende Ollama/Tesseract-Instanz benötigt.
 """
 
 import io

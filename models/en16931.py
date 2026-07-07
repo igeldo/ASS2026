@@ -1,3 +1,10 @@
+"""Pydantic-Datenmodelle für EN16931-konforme deutsche Rechnungen.
+
+Definiert die GermanInvoice-Wurzelstruktur samt Teilstrukturen (Parteien,
+Adressen, Positionen, Summen, Steueraufschlüsselung, Zahlungsdaten), wie
+sie von CII-XML-Erzeugung, -Parsing und -Validierung verwendet werden.
+"""
+
 from datetime import date
 from decimal import Decimal
 from typing import List, Optional
@@ -14,21 +21,12 @@ class Address(BaseModel):
     country_id: Optional[str] = None
 
 
-class Contact(BaseModel):
-    """Ansprechpartner einer Vertragspartei."""
-
-    person_name: Optional[str] = None
-    phone: Optional[str] = None
-    email: Optional[str] = None
-
-
 class Party(BaseModel):
     """Vertragspartei (Verkäufer oder Käufer) einer Rechnung."""
 
     name: str
     vat_id: Optional[str] = None
     address: Optional[Address] = None
-    contact: Optional[Contact] = None
 
 
 class InvoiceHeader(BaseModel):

@@ -86,7 +86,7 @@ class VisualInvoiceRenderer:
                 return None
             return f"{address.line_one}, {address.postcode} {address.city}"
 
-        # --- Logo mark ---
+        # --- Logo-Zeichen ---
         logo_center = (MARGIN + 18, 40)
         initials = "".join(w[0] for w in invoice.seller.name.split()[:2]).upper() or "??"
         if style.logo_shape == "circle":
@@ -105,7 +105,7 @@ class VisualInvoiceRenderer:
         page.insert_text((logo_center[0] - w_initials / 2, logo_center[1] + 4), initials,
                           fontsize=11, fontname="hebo", color=(1, 1, 1))
 
-        # --- Header ---
+        # --- Kopfbereich ---
         text(MARGIN + 46, 45, invoice.seller.name, size=15, font="hebo", color=style.accent)
         text(MARGIN + 46, 60, style.tagline, size=8, color=GRAY)
         rtext(RIGHT, 50, "RECHNUNG", size=18, font="hebo")
@@ -120,14 +120,14 @@ class VisualInvoiceRenderer:
 
         hline(100, color=style.accent, width=1.5)
 
-        # --- Buyer address block ---
+        # --- Adressblock des Käufers ---
         text(MARGIN, 130, "Rechnungsempfänger", size=8, color=GRAY)
         text(MARGIN, 145, invoice.buyer.name, size=11, font="hebo")
         buyer_address = address_line(invoice.buyer.address)
         if buyer_address:
             text(MARGIN, 159, buyer_address, size=10)
 
-        # --- Invoice meta box ---
+        # --- Rechnungs-Metadaten-Box ---
         meta_x = 330
         meta_rows = [
             ("Rechnungsnummer", invoice.invoice.number),
@@ -147,7 +147,7 @@ class VisualInvoiceRenderer:
             text(meta_x + 8, row_y, label, size=8, color=GRAY)
             rtext(RIGHT - 8, row_y, value, size=9, font="hebo")
 
-        # --- Line items table ---
+        # --- Positionstabelle ---
         col_pos_left = MARGIN
         col_desc_left = MARGIN + 30
         col_qty_end = 340
@@ -175,7 +175,7 @@ class VisualInvoiceRenderer:
 
         hline(row_y, color=GRAY, width=0.5)
 
-        # --- Totals block ---
+        # --- Summenblock ---
         label_end = col_price_end
         totals = invoice.totals
         ty = row_y + 20
@@ -192,7 +192,7 @@ class VisualInvoiceRenderer:
         rtext(label_end, ty, "Gesamtbetrag", size=11, font="hebo")
         rtext(RIGHT - 4, ty, f"{totals.tax_inclusive_amount:.2f} {currency}", size=11, font="hebo")
 
-        # --- Footer ---
+        # --- Fußbereich ---
         footer_y = ty + 50
         hline(footer_y, color=style.accent, width=1.5)
         fy = footer_y + 20

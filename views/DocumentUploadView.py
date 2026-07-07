@@ -162,8 +162,8 @@ const fileInput = document.getElementById("fileInput");
 const extractStatus = document.getElementById("extractStatus");
 const extractResult = document.getElementById("extractResult");
 
-// The originally uploaded file is reused as the visual PDF in step 3,
-// so the user doesn't have to upload the same invoice twice.
+// Die in Schritt 1 hochgeladene Datei wird in Schritt 3 als visuelles PDF
+// wiederverwendet, damit dieselbe Rechnung nicht zweimal hochgeladen werden muss.
 let lastUploadedFile = null;
 
 function setStatus(el, message, kind) {
@@ -174,8 +174,8 @@ function setStatus(el, message, kind) {
 async function uploadInvoice(file) {
   setStatus(extractStatus, "Verarbeite " + file.name + " ...", "");
   extractResult.textContent = "-";
-  // Only reuse this file for step 3 if it's actually a PDF (Factur-X needs
-  // a real PDF as the visual carrier, not a JPG/PNG scan).
+  // Diese Datei nur dann für Schritt 3 wiederverwenden, wenn sie tatsächlich ein
+  // PDF ist (Factur-X braucht ein echtes PDF als visuellen Träger, keinen JPG-/PNG-Scan).
   lastUploadedFile = file.name.toLowerCase().endsWith(".pdf") ? file : null;
 
   const formData = new FormData();
@@ -324,8 +324,8 @@ document.getElementById("generatePdfBtn").addEventListener("click", async () => 
   setStatus(pdfStatus, "Erzeuge ZUGFeRD-PDF ...", "");
 
   const templateId = templateSelect.value;
-  // Prefer an explicitly uploaded visual PDF; otherwise reuse the file
-  // uploaded in step 1, so the user doesn't have to upload it twice.
+  // Ein explizit hochgeladenes visuelles PDF hat Vorrang; andernfalls wird die in
+  // Schritt 1 hochgeladene Datei wiederverwendet, damit sie nicht zweimal hochgeladen werden muss.
   const visualPdf = visualPdfInput.files[0] || lastUploadedFile;
 
   if (!templateId && !visualPdf) {
@@ -339,8 +339,8 @@ document.getElementById("generatePdfBtn").addEventListener("click", async () => 
 
   const formData = new FormData();
   formData.append("invoice_json", JSON.stringify(invoice));
-  // An explicitly selected template wins over an uploaded/reused PDF, since
-  // choosing a template from the dropdown is a deliberate action.
+  // Eine explizit gewählte Vorlage hat Vorrang vor einem hochgeladenen/wiederverwendeten
+  // PDF, da die Auswahl im Dropdown eine bewusste Nutzerentscheidung ist.
   if (templateId) {
     formData.append("template_id", templateId);
   } else {

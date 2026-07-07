@@ -21,8 +21,10 @@ The codebase follows a Model-View-Controller layout:
 ```text
 models/       Model      Pydantic data schemas (GermanInvoice, ...)
 views/        View       HTML/JS test UI served at /ui
-controllers/  Controller Business logic + FastAPI route handlers call into
-main.py                  main.py wires the FastAPI app and routes together
+controllers/  Controller Business logic (OCR/AI, CII XML, validation, PDF rendering)
+main.py                  Wires the FastAPI app and routes together
+run.py                   Dev server launcher (python run.py)
+tests/                   Minimal happy-path test suite
 ```
 
 ## Quickstart
@@ -357,4 +359,3 @@ Three more deliberately varied, harder cases for stress-testing extraction:
 - When parsing XML to JSON, missing `InvoiceCurrencyCode` and `CountryID` are returned as `null`.
 - When generating XML from JSON, missing or placeholder `currency` falls back to `EUR`.
 - When generating XML from JSON, missing or placeholder `country_id` falls back to `DE`.
-- Legacy routes still exist but are hidden from Swagger.

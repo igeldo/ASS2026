@@ -5,6 +5,11 @@ Laufzeit-Prompts (an das lokale Ollama-Modell) sowie ein laufendes Protokoll
 der Entwicklungs-Prompts, die wir gegenueber dem KI-Coding-Assistenten
 verwendet haben.
 
+> Hinweis: Die Protokoll-Eintraege beschreiben den damaligen Projektstand.
+> Historische Dateipfade wie `views/upload_page.py` heissen inzwischen anders
+> (heute: `views/DocumentUploadView.py`); die Controller liegen flach unter
+> `controllers/`.
+
 ---
 
 ## 1. Laufzeit-Prompts (Ollama/Gemini / Rechnungsextraktion)
