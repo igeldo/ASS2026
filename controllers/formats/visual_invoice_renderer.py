@@ -1,6 +1,6 @@
 """Renders a human-readable visual PDF page for a GermanInvoice, using one
 of 3 built-in branding styles ("XPDF Vorlage #1-3"). Used as the visual
-carrier before embedding CII XML (see :mod:`controllers.facturx_service`),
+carrier before embedding CII XML (see :mod:`controllers.invoice_controller`),
 so the resulting Factur-X PDF actually displays the real invoice data
 instead of static placeholder text.
 """

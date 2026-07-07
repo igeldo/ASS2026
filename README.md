@@ -5,12 +5,10 @@ API for German invoice extraction, EN16931 validation, and ZUGFeRD/Factur-X CII 
 ## Features
 
 - Extract invoice data from images/PDFs with OCR + AI. A deterministic regex
-  pre-pass finds IBAN/BIC/dates/VAT IDs first (see `controllers/ocr_field_extractor.py`);
+  pre-pass finds IBAN/BIC/dates/VAT IDs first (see `controllers/ai_controller.py`);
   the AI verifies/completes that draft rather than retyping everything, so
   these strict-format fields can never be garbled by the model.
 - Generate ZUGFeRD/Factur-X CII XML from structured invoice JSON.
-- Issue legally compliant, consecutive invoice numbers (§14 UStG/GoBD) via
-  a persistent server-side sequencer (see `controllers/invoice_number_sequencer.py`).
 - Embed that XML into a visual PDF to produce a complete ZUGFeRD/Factur-X PDF.
 - Validate invoice totals against basic EN16931 business rules.
 - Validate generated CII XML against the local UNECE D22B XSD schema set.
@@ -53,7 +51,7 @@ https://github.com/tesseract-ocr/tesseract/releases/download/5.5.0/tesseract-ocr
 Other platforms / older builds: https://github.com/UB-Mannheim/tesseract/wiki
 
 During setup, make sure **German** is selected under "Language data" (the
-app uses `lang="deu+eng"`, see `controllers/ocr_service.py`), and enable "Add
+app uses `lang="deu+eng"`, see `controllers/ai_controller.py`), and enable "Add
 to PATH" if the installer offers it. After installing, open a **new**
 terminal (PATH changes don't apply to already-open shells) and verify with:
 
@@ -68,7 +66,7 @@ prefers the local, free Ollama backend:
 
 - **Local (Ollama)** — no API key, no internet required. Pull and run the
   `qwen3:8b` model so it's reachable at `http://localhost:11434` (see
-  `controllers/ai_service.py` for the defaults).
+  `controllers/ai_controller.py` for the defaults).
 - **Gemini API (free tier, optional automatic fallback)** — if Ollama isn't
   running (or fails), the app automatically falls back to Gemini, no
   manual switching needed. Get a free API key at
@@ -98,7 +96,7 @@ prefers the local, free Ollama backend:
 
   Without `GEMINI_API_KEY` set, only Ollama is used (unchanged behavior).
   Optionally set `GEMINI_MODEL` to override the default model
-  (`gemini-flash-latest`). See `controllers.ai_service.get_default_ai_processor`.
+  (`gemini-flash-latest`). See `controllers.ai_controller.get_default_ai_processor`.
 
 **4. Start the API**
 
@@ -125,8 +123,8 @@ http://127.0.0.1:8000/ui
   the AI couldn't determine (e.g. buyer address, individual line items)
   are flagged so you can fill them in manually.
 - Right panel: review/edit the `GermanInvoice` JSON (auto-filled after
-  step 1, or via the "Beispiel laden" button) and generate ZUGFeRD CII
-  XML from it. Copy/download buttons for the generated XML.
+  step 1) and generate ZUGFeRD CII XML from it. Copy button for the
+  generated XML.
 - Below that: generates the complete ZUGFeRD/Factur-X PDF by embedding the
   XML into a visual PDF. Pick one of 3 built-in "XPDF Vorlage" templates —
   rendered on the fly with the invoice's own data (real seller/buyer,
@@ -197,22 +195,6 @@ Response `data` contains:
   seller/buyer name, totals) could not be determined.
 - `mapping_warnings` — list of fields that prevented mapping, if any.
 - `raw_text` — the raw OCR text.
-
-### Issue the Next Sequential Invoice Number
-
-```text
-POST /api/v1/invoices/next-number?year=2026
-```
-
-Issues a consecutive, gapless invoice number (e.g. `RE-2026-0001`) as
-required by §14 UStG/GoBD for invoices you issue. The counter is persisted
-per year to `data/invoice_number_state.json` and only ever moves forward —
-a number is never reissued or reused, even across restarts. `year` defaults
-to the current year.
-
-```bash
-curl -X POST "http://127.0.0.1:8000/api/v1/invoices/next-number"
-```
 
 ### Generate ZUGFeRD CII XML
 
@@ -339,7 +321,7 @@ For testing the **"visual PDF" upload in step 3** (or `/api/v1/zugferd/pdf`
 directly) — embedding CII XML into an existing PDF:
 
 - `examples/invoice.json` — the example `GermanInvoice` JSON used throughout
-  this README, loadable via the "Beispiel laden" button in `/ui`.
+  this README.
 - `examples/invoice_template.pdf` — a formatted visual PDF generated from
   `examples/invoice.json`, matching it field-for-field.
 - `examples/invoice_EN16931.pdf` — an official EN16931-level Factur-X test

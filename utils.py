@@ -1,4 +1,4 @@
-"""Normalizes loosely-formatted German date strings to ISO 8601."""
+"""General-purpose helpers shared across controllers (currently: date normalization)."""
 
 import logging
 from datetime import datetime

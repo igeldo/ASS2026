@@ -3,9 +3,8 @@
 import logging
 from typing import Any, Dict, List, Optional
 
-from controllers.ai_service import BaseInvoiceAIProcessor, get_default_ai_processor
-from controllers.datum_service import normalize_date
-from controllers.ocr_field_extractor import OCRFieldExtractor
+from controllers.ai_controller import BaseInvoiceAIProcessor, OCRFieldExtractor, get_default_ai_processor
+from utils import normalize_date
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +187,7 @@ def parse_invoice(
     Extract and normalize invoice fields from raw OCR text.
 
     Deterministic, regex-based pre-extraction (IBAN, BIC, dates, VAT ID
-    candidates -- see :class:`controllers.ocr_field_extractor.OCRFieldExtractor`)
+    candidates -- see :class:`controllers.ai_controller.OCRFieldExtractor`)
     runs first, since these strict-format fields are more reliably read via
     pattern matching than by an LLM. The AI extraction step then verifies
     and completes this draft (party names, addresses, amounts, line items).

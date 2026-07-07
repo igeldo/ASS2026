@@ -1,15 +1,282 @@
-"""AI-based invoice field extraction, via a local Ollama LLM or the Gemini API."""
+"""AI controller: OCR text extraction + regex pre-pass + LLM-based invoice
+field extraction (local Ollama or the Gemini API), all in one place.
 
+Pipeline: a PDF/image is OCR'd to plain text (:class:`OCRProcessor`), a
+deterministic regex pass pulls out strict-format fields (IBAN/BIC/dates/VAT
+IDs, see :class:`OCRFieldExtractor`), then an LLM (:class:`InvoiceAIProcessor`
+or :class:`GeminiAIProcessor`) verifies/completes the rest from the raw text.
+"""
+
+import io
 import json
 import logging
 import os
 import re
+import shutil
 import time
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
+import fitz  # pymupdf
+import pytesseract
 import requests
+from PIL import Image, ImageFilter, ImageOps
+
+from utils import normalize_date
 
 logger = logging.getLogger(__name__)
+
+
+# --------------------------------------------------------------------------
+# OCR text extraction (Tesseract + PyMuPDF)
+# --------------------------------------------------------------------------
+
+# Common Windows install locations, used as a fallback when the "tesseract"
+# command isn't on PATH (some installer builds don't offer an "Add to PATH"
+# option). Only used if the command isn't already resolvable.
+_WINDOWS_FALLBACK_PATHS = [
+    Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
+    Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
+]
+
+
+def _resolve_tesseract_cmd() -> None:
+    """Point pytesseract at a known Tesseract install if it isn't already on PATH."""
+    if shutil.which(pytesseract.pytesseract.tesseract_cmd):
+        return
+
+    for candidate in _WINDOWS_FALLBACK_PATHS:
+        if candidate.is_file():
+            logger.info("Tesseract not found on PATH, using fallback: %s", candidate)
+            pytesseract.pytesseract.tesseract_cmd = str(candidate)
+            return
+
+
+_resolve_tesseract_cmd()
+
+
+class OCRExtractionError(Exception):
+    """Raised when text could not be extracted from an uploaded document."""
+
+
+class OCRProcessor:
+    """
+    Extracts plain text from invoice documents (PDF or image) for downstream
+    AI-based field extraction.
+
+    Text-based PDFs are read directly via PyMuPDF. Image files, and PDFs
+    with no embedded text (i.e. scanned documents), are rasterized and run
+    through Tesseract OCR.
+
+    Attributes:
+        lang: Tesseract language string (e.g. ``"deu+eng"``).
+        psm: Tesseract page segmentation mode.
+        ocr_dpi: DPI used when rasterizing PDF pages for OCR fallback.
+    """
+
+    def __init__(self, lang: str = "deu+eng", psm: int = 6, ocr_dpi: int = 200) -> None:
+        self.lang = lang
+        self.psm = psm
+        self.ocr_dpi = ocr_dpi
+
+    def _tesseract_config(self) -> str:
+        return f"--psm {self.psm}"
+
+    def _run_tesseract(self, image: Image.Image) -> str:
+        """Run Tesseract on a preprocessed image, translating its errors to :class:`OCRExtractionError`."""
+        try:
+            return pytesseract.image_to_string(
+                image,
+                lang=self.lang,
+                config=self._tesseract_config(),
+            )
+        except pytesseract.TesseractNotFoundError as exc:
+            logger.error("Tesseract executable not found: %s", exc)
+            raise OCRExtractionError(
+                "Tesseract OCR is not installed or not on PATH. "
+                "See README.md for installation instructions."
+            ) from exc
+        except pytesseract.TesseractError as exc:
+            logger.error("Tesseract failed to process the image: %s", exc)
+            raise OCRExtractionError(f"Tesseract OCR failed: {exc}") from exc
+
+    def _preprocess_image(self, image: Image.Image) -> Image.Image:
+        """Apply grayscale, autocontrast, upscaling and sharpening to improve OCR accuracy."""
+        image = image.convert("RGBA")
+        image = image.convert("L")
+        image = ImageOps.autocontrast(image)
+        image = image.resize((image.width * 2, image.height * 2))
+        image = image.filter(ImageFilter.SHARPEN)
+        return image
+
+    def extract_text_from_image(self, contents: bytes) -> str:
+        """
+        Run Tesseract OCR on an image file.
+
+        Raises:
+            OCRExtractionError: If the bytes cannot be decoded as an image,
+                or Tesseract is not installed/fails to process it.
+        """
+        try:
+            image = Image.open(io.BytesIO(contents))
+        except Exception as exc:
+            logger.error("Could not open uploaded file as an image: %s", exc)
+            raise OCRExtractionError("Uploaded file is not a valid image") from exc
+
+        processed = self._preprocess_image(image)
+        text = self._run_tesseract(processed)
+        logger.debug("OCR extracted %d characters from image", len(text))
+        return text
+
+    def extract_text_from_pdf(self, contents: bytes) -> str:
+        """
+        Extract text from a PDF, preferring the embedded text layer and
+        falling back to page-by-page OCR for scanned documents.
+
+        Raises:
+            OCRExtractionError: If the bytes cannot be opened as a PDF, or
+                (for scanned PDFs) Tesseract is not installed/fails.
+        """
+        try:
+            doc = fitz.open(stream=contents, filetype="pdf")
+        except Exception as exc:
+            logger.error("Could not open uploaded file as a PDF: %s", exc)
+            raise OCRExtractionError("Uploaded file is not a valid PDF") from exc
+
+        text = ""
+        for page in doc:
+            text += page.get_text() + "\n"
+
+        if text.strip():
+            logger.debug("Extracted %d characters directly from PDF text layer", len(text))
+            return text
+
+        logger.info("PDF has no embedded text layer, falling back to OCR")
+        ocr_text = ""
+
+        for page in doc:
+            pix = page.get_pixmap(dpi=self.ocr_dpi)
+            img = Image.open(io.BytesIO(pix.tobytes("png")))
+            processed = self._preprocess_image(img)
+
+            ocr_text += self._run_tesseract(processed) + "\n"
+
+        return ocr_text
+
+    def extract_text_from_file(self, contents: bytes, filename: str) -> str:
+        """Extract text from an uploaded invoice file, dispatching by extension."""
+        if filename.lower().endswith(".pdf"):
+            return self.extract_text_from_pdf(contents)
+
+        return self.extract_text_from_image(contents)
+
+
+# --------------------------------------------------------------------------
+# Deterministic regex pre-pass (IBAN, BIC, dates, VAT ID candidates)
+# --------------------------------------------------------------------------
+
+_IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{1,4}){2,7}\b")
+_BIC_RE = re.compile(r"\bBIC\s*:?\s*([A-Z0-9]{8}(?:[A-Z0-9]{3})?)\b", re.IGNORECASE)
+_VAT_ID_RE = re.compile(r"\b[A-Z]{2}\d{8,12}\b")
+_DATE_RE = re.compile(r"\b\d{1,2}\.\d{1,2}\.\d{2,4}\b")
+
+_DUE_DATE_LABELS = re.compile(
+    r"(f(?:ä|ae|a)llig|zahlbar\s*bis|due\s*date)", re.IGNORECASE
+)
+_ISSUE_DATE_LABELS = re.compile(
+    r"(rechnungsdatum|invoice\s*date|ausstellungsdatum|\bdatum\b)", re.IGNORECASE
+)
+# Recognized so its date gets consumed/skipped during sequential label<->date
+# matching -- otherwise an unrecognized "Lieferdatum" between issue and due
+# date labels shifts every later date assignment off by one.
+_DELIVERY_DATE_LABELS = re.compile(
+    r"(lieferdatum|delivery\s*date|leistungsdatum)", re.IGNORECASE
+)
+
+
+class OCRFieldExtractor:
+    """
+    Extracts IBAN, BIC, dates, and VAT ID candidates directly from raw OCR
+    text via regex, without involving an LLM.
+
+    The result is a "draft" dict meant to be handed to the AI extraction
+    step, which verifies/corrects it and fills in everything that requires
+    contextual understanding (see :class:`BaseInvoiceAIProcessor`).
+    """
+
+    def extract(self, text: str) -> Dict[str, Any]:
+        """
+        Returns:
+            A dict with the keys ``iban``, ``bic``, ``invoice_date``,
+            ``due_date``, ``vat_id_candidates`` (list), and ``currency``.
+            Any field that couldn't be found is ``None`` (or an empty list
+            for candidates).
+        """
+        invoice_date, due_date = self._find_dates(text)
+        return {
+            "iban": self._find_iban(text),
+            "bic": self._find_bic(text),
+            "invoice_date": invoice_date,
+            "due_date": due_date,
+            "vat_id_candidates": self._find_vat_id_candidates(text),
+            "currency": self._find_currency(text),
+        }
+
+    def _find_iban(self, text: str) -> Optional[str]:
+        for match in _IBAN_RE.finditer(text):
+            candidate = match.group(0).replace(" ", "")
+            if 15 <= len(candidate) <= 34:
+                return candidate
+        return None
+
+    def _find_bic(self, text: str) -> Optional[str]:
+        match = _BIC_RE.search(text)
+        return match.group(1).upper() if match else None
+
+    def _find_vat_id_candidates(self, text: str) -> List[str]:
+        seen = []
+        for match in _VAT_ID_RE.finditer(text):
+            candidate = match.group(0)
+            if candidate not in seen:
+                seen.append(candidate)
+        return seen
+
+    def _find_currency(self, text: str) -> Optional[str]:
+        if "€" in text or re.search(r"\bEUR\b", text, re.IGNORECASE):
+            return "EUR"
+        return None
+
+    def _find_dates(self, text: str) -> Tuple[Optional[str], Optional[str]]:
+        """
+        Find the issue date and due date by matching labels to dates in text
+        order.
+
+        Handles both inline layouts (``Rechnungsdatum: 06.05.2026``) and
+        OCR'd table layouts, where a header row (``Rechnungsdatum
+        Falligkeitsdatum``) is followed by a separate value row
+        (``06.05.2026 20.05.2026``) -- labels and dates are matched
+        positionally in the order they appear. A "Lieferdatum" (delivery
+        date) label in between is recognized (and its date skipped) so it
+        doesn't shift the invoice/due date pairing off by one.
+        """
+        labels = sorted(
+            [(m.start(), "invoice_date") for m in _ISSUE_DATE_LABELS.finditer(text)]
+            + [(m.start(), "due_date") for m in _DUE_DATE_LABELS.finditer(text)]
+            + [(m.start(), "delivery_date") for m in _DELIVERY_DATE_LABELS.finditer(text)]
+        )
+        dates = [m.group(0) for m in _DATE_RE.finditer(text)]
+
+        result: Dict[str, Optional[str]] = {"invoice_date": None, "due_date": None, "delivery_date": None}
+        for (_, field), raw_date in zip(labels, dates):
+            if result[field] is None:
+                result[field] = normalize_date(raw_date)
+
+        return result["invoice_date"], result["due_date"]
+
+
+# --------------------------------------------------------------------------
+# LLM-based field extraction (Ollama / Gemini)
+# --------------------------------------------------------------------------
 
 
 class AIServiceError(Exception):
@@ -40,14 +307,10 @@ class BaseInvoiceAIProcessor:
         Args:
             text: Raw OCR/plain text extracted from the invoice document.
             draft: Optional pre-extracted fields from
-                :class:`controllers.ocr_field_extractor.OCRFieldExtractor`
-                (IBAN, BIC, dates, VAT ID candidates found via regex). When
-                given, the model is asked to verify/correct these instead
-                of extracting them from scratch.
-
-        Returns:
-            The fully formatted prompt string, including the target JSON
-            schema and the invoice text to analyze.
+                :class:`OCRFieldExtractor` (IBAN, BIC, dates, VAT ID
+                candidates found via regex). When given, the model is asked
+                to verify/correct these instead of extracting them from
+                scratch.
         """
         draft_section = ""
         if draft:
@@ -143,14 +406,6 @@ class InvoiceAIProcessor(BaseInvoiceAIProcessor):
         model: str = DEFAULT_MODEL,
         timeout: int = DEFAULT_TIMEOUT,
     ) -> None:
-        """
-        Initialize the AI processor.
-
-        Args:
-            base_url: Base URL of the Ollama server.
-            model: Name of the Ollama model to use for extraction.
-            timeout: Request timeout in seconds.
-        """
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
@@ -158,14 +413,6 @@ class InvoiceAIProcessor(BaseInvoiceAIProcessor):
     def extract(self, text: str, draft: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Send OCR text to the local LLM and parse the structured JSON response.
-
-        Args:
-            text: Raw OCR/plain text extracted from the invoice document.
-            draft: Optional pre-extracted fields to verify/complete (see
-                :class:`BaseInvoiceAIProcessor._build_prompt`).
-
-        Returns:
-            A dictionary with the raw fields extracted by the model.
 
         Raises:
             AIConnectionError: If the Ollama endpoint could not be reached
@@ -289,14 +536,6 @@ class GeminiAIProcessor(BaseInvoiceAIProcessor):
         model: str = DEFAULT_MODEL,
         timeout: int = DEFAULT_TIMEOUT,
     ) -> None:
-        """
-        Initialize the Gemini processor.
-
-        Args:
-            api_key: Gemini API key.
-            model: Gemini model name to use for extraction.
-            timeout: Request timeout in seconds.
-        """
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
@@ -304,14 +543,6 @@ class GeminiAIProcessor(BaseInvoiceAIProcessor):
     def extract(self, text: str, draft: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Send OCR text to the Gemini API and parse the structured JSON response.
-
-        Args:
-            text: Raw OCR/plain text extracted from the invoice document.
-            draft: Optional pre-extracted fields to verify/complete (see
-                :class:`BaseInvoiceAIProcessor._build_prompt`).
-
-        Returns:
-            A dictionary with the raw fields extracted by the model.
 
         Raises:
             AIConnectionError: If the Gemini API could not be reached or
@@ -392,12 +623,6 @@ class FallbackAIProcessor(BaseInvoiceAIProcessor):
     """
 
     def __init__(self, primary: BaseInvoiceAIProcessor, fallback: BaseInvoiceAIProcessor) -> None:
-        """
-        Args:
-            primary: Processor tried first.
-            fallback: Processor used if ``primary.extract()`` raises an
-                :class:`AIServiceError`.
-        """
         self.primary = primary
         self.fallback = fallback
 
@@ -405,15 +630,6 @@ class FallbackAIProcessor(BaseInvoiceAIProcessor):
         """
         Extract invoice fields via the primary processor, falling back to
         the secondary one on any :class:`AIServiceError`.
-
-        Args:
-            text: Raw OCR/plain text extracted from the invoice document.
-            draft: Optional pre-extracted fields to verify/complete (see
-                :class:`BaseInvoiceAIProcessor._build_prompt`).
-
-        Returns:
-            A dictionary with the raw fields extracted by whichever
-            processor succeeded.
 
         Raises:
             AIServiceError: If both the primary and fallback processor fail.
@@ -438,9 +654,6 @@ def get_default_ai_processor() -> BaseInvoiceAIProcessor:
     set, Gemini is wired up as an automatic fallback for when Ollama isn't
     running or fails -- no manual switching required. Without a Gemini key,
     only Ollama is used (unchanged behavior).
-
-    Returns:
-        A configured AI processor instance.
     """
     ollama = InvoiceAIProcessor()
 

@@ -117,28 +117,19 @@ UPLOAD_PAGE_HTML = r"""<!DOCTYPE html>
       <p class="subtitle" style="margin-bottom: 0.5rem;">
         Wird nach Schritt 1 automatisch befuellt, oder hier manuell eingeben/einfuegen.
       </p>
-      <textarea id="invoiceJson" placeholder="Noch keine Daten &mdash; erst eine Rechnung in Schritt 1 hochladen, oder das Beispiel laden."></textarea>
+      <textarea id="invoiceJson" placeholder="Noch keine Daten &mdash; erst eine Rechnung in Schritt 1 hochladen."></textarea>
       <div class="row">
         <button id="generateXmlBtn">XML erzeugen</button>
-        <button id="loadExampleBtn">Beispiel laden</button>
-        <button id="nextNumberBtn">Nächste Rechnungsnummer holen</button>
         <label class="checkbox">
           <input type="checkbox" id="validateCheckbox" checked />
           EN16931 / XSD validieren
         </label>
       </div>
-      <p class="subtitle" style="margin: 0.25rem 0 0;">
-        "Nächste Rechnungsnummer holen" vergibt serverseitig eine fortlaufende
-        Nummer (§14 UStG/GoBD) und traegt sie in <code>invoice.number</code> ein.
-        Einmal vergebene Nummern werden nie wiederverwendet, auch nicht nach
-        einem Neustart.
-      </p>
       <div id="xmlStatus" class="status"></div>
       <h2>Ergebnis (XML oder Validierungsfehler)</h2>
       <pre id="xmlResult">-</pre>
       <div class="row">
         <button id="copyXmlBtn" disabled>XML kopieren</button>
-        <button id="downloadXmlBtn" disabled>XML herunterladen</button>
       </div>
 
       <h2>3. ZUGFeRD-PDF erzeugen (XML + visuelle PDF-Vorlage)</h2>
@@ -164,82 +155,7 @@ UPLOAD_PAGE_HTML = r"""<!DOCTYPE html>
   </div>
 
 <script>
-const EXAMPLE_INVOICE = {
-  invoice: {
-    number: "INV-2026-001",
-    issue_date: "2026-05-06",
-    delivery_date: "2026-05-06",
-    due_date: "2026-05-20",
-    currency: "EUR"
-  },
-  seller: {
-    name: "Seller GmbH",
-    vat_id: "DE123456789",
-    address: { postcode: "10115", line_one: "Seller Str. 1", city: "Berlin", country_id: "DE" },
-    contact: null
-  },
-  buyer: {
-    name: "Buyer GmbH",
-    vat_id: null,
-    address: { postcode: "80331", line_one: "Buyer Str. 2", city: "Munich", country_id: "DE" },
-    contact: null
-  },
-  payment: { iban: "DE89370400440532013000", bic: "COBADEFFXXX" },
-  payment_terms: { description: "Payment due within 14 days." },
-  totals: {
-    tax_exclusive_amount: "100.00",
-    tax_inclusive_amount: "119.00",
-    tax_amount: "19.00",
-    payable_amount: "119.00"
-  },
-  lines: [
-    {
-      id: "1",
-      name: "Consulting service",
-      quantity: "1.0000",
-      unit_code: "C62",
-      net_price: "100.0000",
-      line_net_amount: "100.00",
-      tax_rate: "19.00"
-    }
-  ],
-  tax_breakdowns: [
-    { category_code: "S", rate: "19.00", basis_amount: "100.00", calculated_amount: "19.00" }
-  ]
-};
-
 const invoiceJsonEl = document.getElementById("invoiceJson");
-
-document.getElementById("loadExampleBtn").addEventListener("click", () => {
-  invoiceJsonEl.value = JSON.stringify(EXAMPLE_INVOICE, null, 2);
-});
-
-document.getElementById("nextNumberBtn").addEventListener("click", async () => {
-  let invoice;
-  try {
-    invoice = JSON.parse(invoiceJsonEl.value);
-  } catch (err) {
-    setStatus(xmlStatus, "Ungueltiges JSON: " + err, "err");
-    return;
-  }
-
-  try {
-    const res = await fetch("/api/v1/invoices/next-number", { method: "POST" });
-    const body = await res.json();
-
-    if (!res.ok || !body.success) {
-      setStatus(xmlStatus, "Fehler beim Vergeben der Rechnungsnummer: " + JSON.stringify(body.errors), "err");
-      return;
-    }
-
-    invoice.invoice = invoice.invoice || {};
-    invoice.invoice.number = body.data.number;
-    invoiceJsonEl.value = JSON.stringify(invoice, null, 2);
-    setStatus(xmlStatus, "Rechnungsnummer " + body.data.number + " vergeben und eingetragen.", "ok");
-  } catch (err) {
-    setStatus(xmlStatus, "Netzwerkfehler: " + err, "err");
-  }
-});
 
 const dropzone = document.getElementById("dropzone");
 const fileInput = document.getElementById("fileInput");
@@ -331,14 +247,12 @@ const xmlStatus = document.getElementById("xmlStatus");
 const xmlResult = document.getElementById("xmlResult");
 const validateCheckbox = document.getElementById("validateCheckbox");
 const copyXmlBtn = document.getElementById("copyXmlBtn");
-const downloadXmlBtn = document.getElementById("downloadXmlBtn");
 
 let lastXml = null;
 
 function setXmlAvailable(xml) {
   lastXml = xml;
   copyXmlBtn.disabled = !xml;
-  downloadXmlBtn.disabled = !xml;
 }
 
 document.getElementById("generateXmlBtn").addEventListener("click", async () => {
@@ -392,18 +306,6 @@ copyXmlBtn.addEventListener("click", async () => {
   } catch (err) {
     setStatus(xmlStatus, "Kopieren fehlgeschlagen: " + err, "err");
   }
-});
-
-downloadXmlBtn.addEventListener("click", () => {
-  if (!lastXml) return;
-
-  const blob = new Blob([lastXml], { type: "application/xml" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "invoice.xml";
-  link.click();
-  URL.revokeObjectURL(url);
 });
 
 const pdfStatus = document.getElementById("pdfStatus");

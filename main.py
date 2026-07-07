@@ -14,17 +14,18 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import ValidationError
 
 from models.en16931 import GermanInvoice
-from controllers.ai_service import AIConnectionError, AIResponseError
-from controllers.cii_generator import CIIBuilder
-from controllers.cii_parser import CIIXmlParser
-from controllers.facturx_service import FacturXError, FacturXPdfBuilder
+from controllers.ai_controller import AIConnectionError, AIResponseError, OCRExtractionError, OCRProcessor
+from controllers.invoice_controller import (
+    CIIBuilder,
+    CIIXmlParser,
+    CIIXsdValidator,
+    EN16931Validator,
+    FacturXError,
+    FacturXPdfBuilder,
+)
 from controllers.invoice_mapper import InvoiceMapper, InvoiceMappingError
-from controllers.invoice_number_sequencer import InvoiceNumberSequencer
 from controllers.invoice_parser import parse_invoice
-from controllers.ocr_service import OCRExtractionError, OCRProcessor
-from controllers.validator import EN16931Validator
 from controllers.visual_invoice_renderer import UnknownTemplateError, VisualInvoiceRenderer
-from controllers.xsd_validator import CIIXsdValidator
 from views.upload_page import UPLOAD_PAGE_HTML
 
 logging.basicConfig(
@@ -42,7 +43,6 @@ en16931_validator = EN16931Validator()
 xsd_validator = CIIXsdValidator()
 facturx_builder = FacturXPdfBuilder()
 invoice_mapper = InvoiceMapper()
-invoice_number_sequencer = InvoiceNumberSequencer()
 visual_invoice_renderer = VisualInvoiceRenderer()
 
 
@@ -203,29 +203,6 @@ async def extract_invoice(file: UploadFile = File(...)) -> Dict[str, Any]:
         },
         meta={"filename": file.filename},
     )
-
-
-@app.post("/api/v1/invoices/next-number")
-def issue_next_invoice_number(
-    year: Optional[int] = Query(
-        None, description="Calendar year to issue for. Defaults to the current year."
-    ),
-) -> Dict[str, Any]:
-    """
-    Issue the next sequential invoice number (§14 UStG / GoBD compliance).
-
-    The number is immediately persisted server-side, so it can never be
-    issued again -- consecutive, gapless numbering with no manual renaming.
-
-    Args:
-        year: Calendar year to issue for. Defaults to the current year.
-
-    Returns:
-        The standard response envelope containing the newly issued
-        ``number`` (e.g. ``"RE-2026-0001"``).
-    """
-    number = invoice_number_sequencer.issue_next(year)
-    return api_response(data={"number": number})
 
 
 @app.post("/api/v1/zugferd/xml")
