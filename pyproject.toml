@@ -1,0 +1,69 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "solar-orientation-assistant"
+version = "0.1.0"
+description = "Advisory solar-panel orientation assistant for a Raspberry Pi 4 (sun angle + sky ML + storm risk over REST)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "fastapi>=0.110",     # REST framework + typed request/response models (§13)
+    "uvicorn>=0.29",      # ASGI server that actually runs the FastAPI app
+    "astral>=3.2",        # sun position maths, so we don't hand-roll trigonometry (§13)
+    "pillow>=10.0",       # load camera / demo images (used by the simulated camera)
+]
+
+# Installed only on the Raspberry Pi (live mode). Off-Pi development never needs these,
+# so they live in an extra rather than in the base dependencies (§11 guarded imports).
+[project.optional-dependencies]
+pi = [
+    "ai-edge-litert>=1.0",             # TFLite (LiteRT) runtime with wheels for current Python
+                                       # (NFR1). Older Pi OS may use tflite-runtime instead; the
+                                       # app auto-detects whichever runtime is installed.
+    "numpy>=1.26",                     # image preprocessing for the model input tensor
+    "adafruit-circuitpython-bme680",   # BME680 sensor driver
+    "opencv-python-headless>=4.8",     # USB webcam capture (Logitech C270), camera = "usb".
+                                       # For a CSI camera module (camera = "csi") also install
+                                       # picamera2 — best via apt: sudo apt install python3-picamera2
+]
+dev = [
+    "pytest>=8.0",
+    "mypy>=1.8",
+    "httpx>=0.27",          # FastAPI's TestClient uses httpx under the hood (§16)
+    "ai-edge-litert>=1.0",  # LiteRT runtime with desktop wheels → run model.tflite off-Pi in tests
+]
+
+[tool.setuptools.packages.find]
+include = ["solar*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    # FastAPI's TestClient imports httpx via Starlette, which emits a deprecation notice we
+    # don't control; silence it so the suite output stays clean.
+    "ignore:Using `httpx`",
+]
+
+[tool.mypy]
+# 3.12 so mypy can parse numpy's (3.12-syntax) stubs; our code stays 3.11-compatible and
+# requires-python remains >=3.11 for the Raspberry Pi runtime.
+python_version = "3.12"
+packages = ["solar"]
+disallow_untyped_defs = true       # every function must be type-annotated (NFR5)
+warn_return_any = true
+warn_unused_ignores = true
+no_implicit_optional = true
+
+# Third-party libraries that ship no type stubs: we don't want their missing types to
+# fail our own clean run, so we ignore *their* imports only.
+[[tool.mypy.overrides]]
+module = ["astral.*", "tflite_runtime.*", "ai_edge_litert.*", "board", "busio",
+          "adafruit_bme680", "picamera2", "cv2", "cv2.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["numpy", "numpy.*"]
+ignore_missing_imports = true

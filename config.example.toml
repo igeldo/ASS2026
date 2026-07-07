@@ -1,0 +1,57 @@
+# Solar Orientation Assistant — example configuration (REQUIREMENTS §15).
+#
+# Copy this file to `config.toml` and edit the values for your deployment, or point the
+# service at a different file with --config PATH or the SOLAR_CONFIG environment variable.
+# Every value is validated at startup; the service refuses to start on bad config.
+
+# "live" — real BME680 + camera + trained model on the Pi.
+# "demo" — simulated sensor/camera fed by scenarios (needs the [demo] section below).
+mode = "live"
+
+[location]
+# !!! PLACEHOLDER — not a real location. Replace with your own coordinates. !!!
+# Decimal degrees. latitude -90..90, longitude -180..180.
+latitude = 0.0
+longitude = 0.0
+
+[sampling]
+# How often each source is sampled, in seconds. The BME680 is cheap (frequent); the camera
+# + ML inference is the cost-dominant step and is deliberately throttled (§2).
+bme680_seconds = 5.0
+ml_seconds = 60.0
+
+[panel]
+# Panel geometry for the single-axis recommendation (§5, FR8).
+# fixed_azimuth: the panel's fixed compass bearing (0=N, 90=E, 180=S, 270=W).
+# min_tilt / max_tilt: mechanical tilt limits in degrees from horizontal (0=flat, 90=vertical).
+fixed_azimuth = 180.0
+min_tilt = 0.0
+max_tilt = 90.0
+
+[recommendation]
+# Default risk appetite when a request omits the yield_priority parameter (§10).
+# "safety" — retract on a discretionary CAUTION; "energy" — proceed on CAUTION.
+default_yield_priority = "safety"
+
+[api]
+host = "127.0.0.1"
+port = 8000
+
+[model]
+# The trained TensorFlow Lite model. Relative paths are resolved against this config file's
+# directory. Optional — defaults to "model.tflite".
+path = "model.tflite"
+
+# [demo]  — required only when mode = "demo". See config.demo.toml for an example.
+# images_dir = "demo/scenarios/images"
+
+[camera]
+# The service opens a camera ONLY if enabled = true — a deliberate operator choice. Note that
+# with OpenCV installed this works on any machine, not just a Raspberry Pi (e.g. a laptop with
+# a USB webcam and a USB-I²C BME680 is a valid live rig), so consent is explicit by design.
+# Live mode refuses to start while this is false. No camera frame is ever written to disk.
+# source: "usb" — a USB webcam (the project's Logitech C270) via OpenCV; device = /dev/video<N>.
+#         "csi" — a Raspberry Pi camera module on the ribbon connector, via picamera2.
+enabled = false
+source = "usb"
+device = 0

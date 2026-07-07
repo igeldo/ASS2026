@@ -1,0 +1,7 @@
+# Training-local artifacts that must never be committed.
+# (Comments must be on their own line — .gitignore has no inline comments.)
+.venv/
+# Downloaded datasets (CCSN, clear-sky): large; we keep provenance, not the bytes.
+data/
+*.whl
+__pycache__/

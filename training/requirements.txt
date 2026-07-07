@@ -1,0 +1,6 @@
+# Off-Pi training environment ONLY (REQUIREMENTS §7, §13).
+# This is deliberately separate from the runtime package dependencies in pyproject.toml:
+# the Raspberry Pi runs the exported model with tflite-runtime and never needs TensorFlow.
+tensorflow==2.21.0
+pillow>=10.0
+requests>=2.31

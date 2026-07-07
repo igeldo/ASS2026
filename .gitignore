@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# IDE / editor
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local working files — never publish (raw chat transcripts, scratch, logs)
+/transcript*
+/raw-chat*
+*.log
+
+# Private licensing/publication notes — keep out of the public repo
+/LICENSING-NOTES.md
+
+# Trained model: provided separately (e.g. by email); place next to this file to run live.
+model.tflite

@@ -1,0 +1,27 @@
+# systemd service unit for the Solar Orientation Assistant (REQUIREMENTS §3, §14).
+#
+# Install on the Raspberry Pi:
+#   sudo cp deploy/solar.service /etc/systemd/system/solar.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now solar.service
+#
+# Logs (journald captures and rotates stdout/stderr for us — §14):
+#   journalctl -u solar.service -f
+#
+# Adjust User and the paths below if you did not clone to /home/pi/solar-orientation-assistant.
+
+[Unit]
+Description=Solar Orientation Assistant (advisory sun-angle + risk REST API)
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/solar-orientation-assistant
+Environment=SOLAR_CONFIG=/home/pi/solar-orientation-assistant/config.toml
+ExecStart=/home/pi/solar-orientation-assistant/.venv/bin/python -m solar
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
